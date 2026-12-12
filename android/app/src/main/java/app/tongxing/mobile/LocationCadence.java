@@ -3,15 +3,17 @@ package app.tongxing.mobile;
 import android.location.Location;
 
 final class LocationCadence {
-    static final long PROVIDER_INTERVAL = 15_000;
-    static final long MOVING_INTERVAL = 12_000;
+    long providerInterval(long now) {
+        return now < movingUntil ? 5_000 : 15_000;
+    }
+    static final long MOVING_INTERVAL = FixWindow.MOVING_INTERVAL;
     static final long STATIONARY_INTERVAL = 60_000;
     private static final long MOVEMENT_WINDOW = 120_000;
     private Location anchor;
     private long movingUntil;
 
     void step(long now) {
-        movingUntil = now + MOVEMENT_WINDOW;
+        movingUntil = Math.max(movingUntil, now + MOVEMENT_WINDOW);
     }
 
     void fix(Location point, long now) {

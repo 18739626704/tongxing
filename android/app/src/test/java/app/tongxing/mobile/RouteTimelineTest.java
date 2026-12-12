@@ -129,6 +129,29 @@ public class RouteTimelineTest {
         assertEquals(LocationCadence.MOVING_INTERVAL, tracker.interval(500000));
     }
 
+    @Test public void denseWalkTurnsWithoutBecomingDozensOfShortStops() {
+        var raw = new JSONArray();
+        for (int i = 0; i <= 120; i++) {
+            raw.put(Api.json("recordedAt", 1000L + 5000L * i, "accuracy", 8,
+                    "latitude", 34.75 + Math.min(i, 60) * 0.00006,
+                    "longitude", 113.65 + Math.max(0, i - 60) * 0.000075));
+        }
+        var stable = RouteStabilizer.stabilize(raw);
+        var summary = RouteTimeline.summarize(RouteTimeline.build(stable), stable);
+        assertEquals(1, summary.activities().size());
+        var trip = summary.activities().get(0);
+        assertTrue(trip.meters() > 750 && trip.meters() < 850);
+        assertTrue(trip.duration() >= 570_000);
+    }
+
+    @Test public void providerSpeedsUpForStepsAndRelaxesAfterTwoMinutes() {
+        var cadence = new LocationCadence();
+        assertEquals(15_000, cadence.providerInterval(1_000));
+        cadence.step(2_000);
+        assertEquals(5_000, cadence.providerInterval(3_000));
+        assertEquals(15_000, cadence.providerInterval(122_000));
+    }
+
     private static org.json.JSONObject point(long timestamp, double latitude, double accuracy) {
         return Api.json("recordedAt", timestamp, "latitude", latitude, "longitude", 113.65, "accuracy", accuracy);
     }

@@ -243,8 +243,25 @@ final class Api {
     }
 
     synchronized JSONArray route(boolean partner, long from, long to) throws Exception {
-        return new JSONArray(send("GET", "/positions?partner=" + partner + "&from=" + from + "&to=" + to,
-                null, null, null));
+        // Existing servers return the newest 7,500 points in ascending order.
+        // Most days fit in one request. Only fetch older windows when the cap is reached.
+        var pages = new java.util.ArrayDeque<JSONArray>();
+        long end = to;
+        while (end > from) {
+            JSONArray page = new JSONArray(send("GET", "/positions?partner=" + partner
+                    + "&from=" + from + "&to=" + end, null, null, null));
+            pages.addFirst(page);
+            if (page.length() < 7_500) break;
+            long oldest = page.getJSONObject(0).getLong("recordedAt");
+            if (oldest >= end) throw new IOException("足迹时间范围异常，请刷新重试");
+            end = oldest;
+        }
+        if (pages.size() == 1) return pages.getFirst();
+        JSONArray all = new JSONArray();
+        for (JSONArray page : pages) {
+            for (int i = 0; i < page.length(); i++) all.put(page.getJSONObject(i));
+        }
+        return all;
     }
 
     synchronized JSONObject mutate(String method, String path, JSONObject payload) throws Exception {

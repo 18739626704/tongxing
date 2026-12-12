@@ -29,3 +29,22 @@ test('low accuracy and duplicate timestamps never become movement', () => {
     assert.equal(route.fixes.length, 2);
     assert.equal(route.parts[0].kind, 'uncertain');
 });
+
+test('a five-second walking trace preserves a corner and one trip', () => {
+    const raw = Array.from({length: 121}, (_, i) => ({
+        ...fix(i / 12, 34.75 + Math.min(i, 60) * 0.00006),
+        longitude: 113.64 + Math.max(0, i - 60) * 0.000075
+    }));
+    const trips = process(raw).parts.filter(part => part.kind === 'moving');
+    assert.equal(trips.length, 1);
+    assert.ok(trips[0].meters > 750 && trips[0].meters < 850);
+    assert.ok(trips[0].to - trips[0].from >= 570_000);
+});
+
+test('a cycling trace stays separate across a real outage', () => {
+    const raw = Array.from({length: 160}, (_, i) => fix(i / 12 + (i >= 80 ? 6 : 0), 34.75 + i * 0.000225));
+    const parts = process(raw).parts;
+    assert.equal(parts.filter(p => p.kind === 'moving').length, 2);
+    assert.equal(parts.filter(p => p.kind === 'gap').length, 1);
+    assert.ok(parts.reduce((sum, part) => sum + part.meters, 0) > 3800);
+});

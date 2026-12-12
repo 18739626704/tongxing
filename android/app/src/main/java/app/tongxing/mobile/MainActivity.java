@@ -1676,7 +1676,8 @@ public final class MainActivity extends ComponentActivity {
         boolean target = partnerRoute;
         String account = api.accountKey();
         int day = daysBack;
-        boolean loadRoute = page == 1 && (day == 0 || displayedRoute == null || recenter);
+        boolean loadRoute = page == 1 && (displayedRoute == null || recenter
+                || (day == 0 && android.os.SystemClock.elapsedRealtime() - routeLoadedAt >= 60_000));
         String priorPlacesPair = knownPlacesPair;
         refreshing = true;
         execute(() -> {
@@ -1719,7 +1720,7 @@ public final class MainActivity extends ComponentActivity {
                     if (page == 3) throw error;
                 }
             }
-            JSONArray route = null;
+            RouteData route = null;
             if (loadRoute) {
                 Calendar midnight = Calendar.getInstance();
                 midnight.add(Calendar.DAY_OF_YEAR, -day);
@@ -1729,7 +1730,7 @@ public final class MainActivity extends ComponentActivity {
                 midnight.set(Calendar.MILLISECOND, 0);
                 long start = midnight.getTimeInMillis();
                 midnight.add(Calendar.DAY_OF_YEAR, 1);
-                route = api.route(target, start, midnight.getTimeInMillis());
+                route = RouteData.process(api.route(target, start, midnight.getTimeInMillis()));
             }
             JSONArray places = null;
             if (!pair.isEmpty() && !pair.equals(priorPlacesPair)) {
@@ -1773,13 +1774,14 @@ public final class MainActivity extends ComponentActivity {
                 var partner = overview.optJSONObject("partner");
                 if (!previousPair.equals(currentPair()) && state.route == null) {
                     hint.setOnClickListener(null);
-                    updateRoute(new JSONArray(), false);
+                    updateRoute(RouteData.process(new JSONArray()), false);
                     displayedRoute = null;
                 } else if (partnerRoute && (partner == null || !partner.optBoolean("sharing"))) {
                     routeHighlight = null;
                     hint.setOnClickListener(null);
-                    updateRoute(new JSONArray(), false);
+                    updateRoute(RouteData.process(new JSONArray()), false);
                 } else if (state.route != null) {
+                    routeLoadedAt = android.os.SystemClock.elapsedRealtime();
                     updateRoute(state.route, recenter);
                 }
             }
@@ -1807,7 +1809,7 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
-    private record Snapshot(JSONObject overview, JSONArray route, JSONObject feed, JSONArray places) {}
+    private record Snapshot(JSONObject overview, RouteData route, JSONObject feed, JSONArray places) {}
 
     private void updateOverview(boolean recenter) {
         if (overview == null) return;
@@ -1871,6 +1873,11 @@ public final class MainActivity extends ComponentActivity {
             hint.setOnClickListener(view -> showPermissions());
         } else if (!LocationSharing.running()) {
             hint.setText("正在自动连接位置共享");
+        } else if (LocationSharing.uploadDelayed()) {
+            hint.setText("本机定位待上传 · 正在自动重试");
+        } else if (LocationSharing.waitingForSignal()) {
+            hint.setText("本机已超过 2 分钟没有精度在 100 米内的定位 · 查看权限");
+            hint.setOnClickListener(view -> showPermissions());
         } else if (LocationSharing.lastUploadAt() == 0) {
             hint.setText("同步服务运行中，正在等待首次定位上报");
         } else if (!partner.optBoolean("sharing")) {
@@ -1930,6 +1937,14 @@ public final class MainActivity extends ComponentActivity {
         if (summary.moving() > 0) timelineTotal(totals, "移动", summary.moving(), LINEN, AMBER);
 
         var clock = new SimpleDateFormat("HH:mm", Locale.CHINA);
+        long longestGap = displayedParts.stream().filter(p -> p.kind() == RouteTimeline.Kind.GAP)
+                .mapToLong(RouteTimeline.Part::duration).max().orElse(0);
+        double meters = displayedParts.stream().mapToDouble(RouteTimeline.Part::meters).sum();
+        String span = clock.format(new java.util.Date(fixes.optJSONObject(0).optLong("recordedAt"))) + "–"
+                + clock.format(new java.util.Date(fixes.optJSONObject(fixes.length() - 1).optLong("recordedAt")));
+        label(layout, span + String.format(Locale.CHINA, "  ·  约 %.2f 公里", meters / 1_000), 16, INK);
+        label(layout, "有效点 " + fixes.length() + " / 收到 " + routeSampleCount
+                + (longestGap > 0 ? "  ·  最长断档 " + duration(longestGap / 1000) : ""), 13, MUTED);
         if (summary.activities().isEmpty()) {
             label(layout, "这段记录暂不足以判断停留或移动。", 14, MUTED);
         }
@@ -1960,7 +1975,7 @@ public final class MainActivity extends ComponentActivity {
             layout.addView(missing);
             label(missing, "同一地点的停留可合并显示。记录缺口不计入有效停留。", 13, MUTED);
             for (var part : summary.missing()) {
-                String reason = part.kind() == RouteTimeline.Kind.GAP ? "期间无有效定位点" : "定位精度或采样不足";
+                String reason = part.kind() == RouteTimeline.Kind.GAP ? "期间无有效定位点" : "短时停留或精度不足";
                 timelineRow(missing, reason, clockRange(clock, part) + "  ·  " + duration(part.duration() / 1000),
                         0xfff4f5f1, MUTED, 7);
             }
@@ -2046,13 +2061,24 @@ public final class MainActivity extends ComponentActivity {
         return clock.format(new java.util.Date(part.from())) + "–" + clock.format(new java.util.Date(part.to()));
     }
 
-    private void updateRoute(JSONArray raw, boolean recenter) {
-        JSONArray route = RouteStabilizer.stabilize(raw);
+    private record RouteData(int count, JSONArray points, java.util.List<RouteTimeline.Part> parts) {
+        static RouteData process(JSONArray raw) {
+            JSONArray points = RouteStabilizer.stabilize(raw);
+            return new RouteData(raw.length(), points, RouteTimeline.build(points));
+        }
+    }
+
+    private int routeSampleCount;
+    private long routeLoadedAt;
+
+    private void updateRoute(RouteData data, boolean recenter) {
+        JSONArray route = data.points();
+        routeSampleCount = data.count();
         displayedRoute = route;
         timelineButton.setEnabled(route.length() > 1);
         JSONArray points = new JSONArray();
         var clock = new SimpleDateFormat("HH:mm", Locale.CHINA);
-        var parts = RouteTimeline.build(route);
+        var parts = data.parts();
         displayedParts = parts;
         double distance = parts.stream().mapToDouble(RouteTimeline.Part::meters).sum();
         var activities = RouteTimeline.summarize(parts, route).activities();
@@ -2073,12 +2099,13 @@ public final class MainActivity extends ComponentActivity {
         if (points.length() == 0) {
             summary = partnerRoute && partner == null ? "绑定伴侣后可查看对方的足迹"
                     : partnerRoute && !partner.optBoolean("sharing") ? "伴侣暂未共享位置，足迹目前不可查看"
-                    : raw.length() == 0 ? "这一天没有记录到定位点" : "定位精度不足，暂无法绘制足迹";
+                    : routeSampleCount == 0 ? "这一天没有记录到定位点" : "定位精度不足，暂无法绘制足迹";
         } else if (singleStay) {
             summary = "主要为停留 · 未识别到明显移动";
         } else if (distance >= 50) {
             summary += String.format(Locale.CHINA, " · 估算路程 %.1f 公里", distance / 1000);
         }
+        if (routeSampleCount != route.length()) summary += " · 原始采样 " + routeSampleCount + " 个";
         if (routeHighlight == null) hint.setText(summary);
         updateMap(points, true, "route:" + partnerRoute + ":" + daysBack, recenter);
     }
