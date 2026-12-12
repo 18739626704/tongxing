@@ -136,7 +136,8 @@ public final class MainActivity extends ComponentActivity {
         @Override public void run() {
             if (!visible || !authenticated) return;
             if (!busy && !refreshing) refresh(false);
-            main.postDelayed(this, 10_000);
+            // Only the visible map needs frequent refreshes.
+            main.postDelayed(this, tab == 0 && !currentPair().isEmpty() && !offline ? 5_000 : 10_000);
         }
     };
 
@@ -165,6 +166,7 @@ public final class MainActivity extends ComponentActivity {
         visible = true;
         nextSharingAttempt = 0;
         if (authenticated) CompanionNotifications.schedule(this);
+        if (authenticated && tab == 0 && overview != null) updateOverview(false);
         updatePermissionChip();
         main.removeCallbacks(poll);
         poll.run();
@@ -200,6 +202,7 @@ public final class MainActivity extends ComponentActivity {
         executor.shutdownNow();
         if (mapPrivacyDialog != null) mapPrivacyDialog.dismiss();
         if (permissionDialog != null) permissionDialog.dismiss();
+        if (diagnosticsDialog != null) diagnosticsDialog.dismiss();
         disposeMap();
         super.onDestroy();
     }
@@ -380,42 +383,92 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
-    private Button sportButton;
+    private long overviewAt;
+    private boolean offline;
+    private AlertDialog diagnosticsDialog;
+    private TextView partnerContext;
 
-    private void toggleSport() {
-        if (!LocationSharing.running() || !allowed(Manifest.permission.ACCESS_FINE_LOCATION)
-                || !systemLocationEnabled() || api.sharingNeedsReview() || api.pausePending()) {
-            showPermissions();
+    private long serverNow() {
+        long elapsed = Math.max(0, android.os.SystemClock.elapsedRealtime() - overviewAt);
+        long stamp = overview == null ? 0 : overview.optLong("serverTime");
+        return stamp > 0 ? stamp + elapsed : System.currentTimeMillis();
+    }
+
+    private void openPartner() {
+        if (busy) return;
+        if (overview == null) { refresh(true); return; }
+        if (overview.optJSONObject("partner") == null) {
+            tab = 2;
+            render();
+            refresh(false);
             return;
         }
-        boolean active = LocationSharing.sport();
-        new AlertDialog.Builder(this).setTitle(active ? "结束运动记录？" : "开始运动记录？")
-                .setMessage(active ? "恢复自动调频，已记录的足迹会保留。位置共享将继续。"
-                        : "适合步行、跑步或骑行。即使短暂停下，也会每 2 秒请求定位，最长 2 小时。"
-                        + "这会增加耗电，位置仍与伴侣共享。建议在室外等定位稳定后再出发。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton(active ? "恢复自动" : "开始记录", (d, w) -> {
-                    if (!LocationSharing.running() || api.pausePending() || api.sharingNeedsReview()) return;
-                    startService(new Intent(this, LocationSharing.class)
-                            .setAction(active ? LocationSharing.AUTO : LocationSharing.SPORT));
-                    main.postDelayed(this::updatePermissionChip, 400);
-                }).show();
+        tab = 1;
+        changeRoute(true, 0);
+    }
+
+    private void showDiagnostics() {
+        var box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(16));
+        var scroll = new ScrollView(this);
+        scroll.addView(box);
+        var health = card(box);
+        health.setBackground(round(SOFT, 16));
+        TextView title = label(health, "", 17, ACCENT);
+        title.setTypeface(null, Typeface.BOLD);
+        TextView report = label(health, "", 15, INK);
+        report.setLineSpacing(dp(4), 1);
+        TextView advice = label(box, "", 14, MUTED);
+        label(box, "仅显示本机当前服务的统计，不含坐标。请求间隔与实际收到定位的间隔可能不同。", 13, MUTED);
+        var dialog = new AlertDialog.Builder(this).setTitle("定位诊断").setView(scroll)
+                .setPositiveButton("关闭", null).create();
+        diagnosticsDialog = dialog;
+        Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing()) return;
+                if (resumed) {
+                    String state = api.sharingNeedsReview() || api.pausePending() ? "已暂停共享"
+                            : !hasLocationPermission() || !systemLocationEnabled() ? "系统定位不可用"
+                            : overview != null && currentPair().isEmpty() ? "尚未绑定"
+                            : !LocationSharing.running() ? "定位服务未启动"
+                            : LocationSharing.uploadDelayed() ? "上传重试中"
+                            : LocationSharing.waitingForSignal() ? "暂未收到有效定位"
+                            : LocationSharing.lastUploadAt() == 0 ? "等待首次上传" : "正在自动共享";
+                    title.setText(state);
+                    report.setText(LocationSharing.diagnostics());
+                    String tip = !LocationSharing.running() ? "请在「权限与共享」确认共享状态和系统定位权限。"
+                            : LocationSharing.uploadDelayed() ? "检查网络和服务器。网络恢复后会自动补传。"
+                            : LocationSharing.waitingForSignal() ? "移到开阔处再看。锁屏后常中断时，可检查后台定位和电池设置。"
+                            : "定位时间变旧时先检查信号。待上传数量持续增加时先检查网络。";
+                    advice.setText(tip);
+                }
+                main.postDelayed(this, 2_000);
+            }
+        };
+        dialog.setOnDismissListener(d -> {
+            main.removeCallbacks(tick);
+            diagnosticsDialog = null;
+        });
+        dialog.show();
+        tick.run();
     }
 
     private void locationScreen() {
         LinearLayout toolbar = row(content);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        Button sport = button(toolbar, LocationSharing.sport() ? "结束运动" : "运动记录", true, this::toggleSport);
-        sport.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(46)));
-        fitButton(sport, 14);
-        sport.setPadding(dp(16), 0, dp(16), 0);
-        sportButton = sport;
-        toolbar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        permissionsChip = button(toolbar, "权限", false, this::showPermissions);
+        permissionsChip = button(toolbar, "我的共享", false, this::showPermissions);
         permissionsChip.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(46)));
         permissionsChip.setBackground(ripple(0xfffcfefa, 22));
         permissionsChip.setElevation(dp(3));
         fitButton(permissionsChip, 13);
+        permissionsChip.setPadding(dp(14), 0, dp(14), 0);
+        toolbar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        floatingButton(toolbar, "刷新", 7, () -> {
+            if (refreshing) return;
+            hint.setText("正在同步双方状态…");
+            refresh(true);
+        });
         updatePermissionChip();
         if (sosPoint != null) {
             LinearLayout emergency = card(content);
@@ -484,6 +537,19 @@ public final class MainActivity extends ComponentActivity {
         fitButton(expand, 13);
         expand.setBackground(ripple(LINEN, 15));
         expand.setTextColor(MUTED);
+        LinearLayout summary = row(sheet);
+        summary.setBackground(round(0xfff0f6f1, 14));
+        summary.setPadding(dp(10), 0, dp(5), 0);
+        ((LinearLayout.LayoutParams) summary.getLayoutParams()).topMargin = dp(9);
+        hint = label(summary, "正在同步双方状态…", 13, INK);
+        hint.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        hint.setMinHeight(dp(44));
+        hint.setGravity(Gravity.CENTER_VERTICAL);
+        partnerContext = button(summary, "今日足迹", false, this::openPartner);
+        partnerContext.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(44)));
+        partnerContext.setBackground(ripple(Color.TRANSPARENT, 14));
+        partnerContext.setTextColor(ACCENT);
+        fitButton(partnerContext, 14);
         mapStatus = new LinearLayout(this);
         mapStatus.setOrientation(LinearLayout.VERTICAL);
         sheet.addView(mapStatus);
@@ -511,7 +577,7 @@ public final class MainActivity extends ComponentActivity {
         var detailSize = (LinearLayout.LayoutParams) partnerDeviceLine.getLayoutParams();
         detailSize.topMargin = dp(8);
 
-        hint = label(details, "", 13, MUTED);
+
         LinearLayout actions = row(mapStatus);
         Button usage = button(actions, "应用时长", false, this::showPartnerUsage);
         usage.setCompoundDrawables(icon(6, ACCENT), null, null, null);
@@ -561,7 +627,8 @@ public final class MainActivity extends ComponentActivity {
         button(controls, "伴侣", partnerRoute, () -> {
             if (!busy && !partnerRoute) changeRoute(true, daysBack);
         });
-        var selectedDay = java.time.LocalDate.now().minusDays(daysBack);
+        routeScreenDay = java.time.LocalDate.now();
+        var selectedDay = routeScreenDay.minusDays(daysBack);
         String date = selectedDay.format(java.time.format.DateTimeFormatter.ofPattern("M月d日 · E", Locale.CHINA));
         LinearLayout dates = row(panel);
         Button earlier = button(dates, "前一天", false, () -> {
@@ -593,10 +660,6 @@ public final class MainActivity extends ComponentActivity {
         refreshRoute.setContentDescription("刷新足迹");
         timelineButton.setCompoundDrawables(icon(7, ACCENT), null, null, null);
         timelineButton.setCompoundDrawablePadding(dp(7));
-        if (!partnerRoute) {
-            var inspect = button(routeActions, "定位检查", false, this::showPermissions);
-            fitButton(inspect, 13);
-        }
         fitButton(timelineButton, 14);
         fitButton(refreshRoute, 14);
         timelineButton.setEnabled(false);
@@ -675,11 +738,17 @@ public final class MainActivity extends ComponentActivity {
         }
         settingsAction(privacy, "紧急联系人", false, this::editEmergencyContact);
         settingsAction(privacy, "常去地点与到达提醒", false, this::showSavedPlaces);
+        LinearLayout support = card(content);
+        label(support, "帮助与诊断", 18, INK).setTypeface(null, Typeface.BOLD);
+        settingsAction(support, "定位诊断", false, this::showDiagnostics);
+        label(support, "定位中断或更新慢时，查看本机信号与上传情况。", 13, MUTED);
         LinearLayout account = card(content);
         label(account, "账号与数据", 18, INK).setTypeface(null, Typeface.BOLD);
         settingsAction(account, "修改密码", false, this::changePassword);
         settingsAction(account, "退出登录", false, this::logout);
         settingsAction(account, "注销账号", true, this::deleteAccount);
+        label(content, "同行 " + BuildConfig.VERSION_NAME + (Api.fixedServer() ? " · 直连版" : " · 标准版"), 13, MUTED)
+                .setGravity(Gravity.CENTER);
         hint = label(content, "", 14, MUTED);
     }
 
@@ -827,10 +896,19 @@ public final class MainActivity extends ComponentActivity {
 
     private void updatePermissionChip() {
         if (permissionsChip != null) {
-            boolean ready = systemLocationEnabled() && allowed(Manifest.permission.ACCESS_FINE_LOCATION);
-            permissionsChip.setText(!ready ? "定位设置" : LocationSharing.waitingForSignal() ? "信号较弱"
-                    : LocationSharing.uploadDelayed() ? "等待上传" : "定位检查");
-            if (sportButton != null) sportButton.setText(LocationSharing.sport() ? "结束运动" : "运动记录");
+            boolean paused = api.sharingNeedsReview() || api.pausePending();
+            boolean ready = systemLocationEnabled() && hasLocationPermission();
+            String state = paused ? "我 · 共享已暂停"
+                    : overview != null && currentPair().isEmpty() ? "我 · 尚未绑定"
+                    : !ready ? "我 · 定位未开启"
+                    : !allowed(Manifest.permission.ACCESS_FINE_LOCATION) ? "我 · 仅大致位置"
+                    : !LocationSharing.running() ? "我 · 等待共享"
+                    : LocationSharing.uploadDelayed() ? "我 · 等待上传"
+                    : LocationSharing.waitingForSignal() ? "我 · 定位信号弱"
+                    : LocationSharing.lastUploadAt() == 0 ? "我 · 正在定位" : "我 · 共享中";
+            permissionsChip.setText(state);
+            permissionsChip.setTextColor(state.equals("我 · 共享中") ? ACCENT : AMBER);
+            permissionsChip.setContentDescription(state + "，打开权限与共享");
         }
         if (permissionDialog != null && permissionDialog.isShowing()) renderPermissionCenter();
     }
@@ -863,18 +941,6 @@ public final class MainActivity extends ComponentActivity {
         var items = systemPermissions();
         label(permissionRows, pair.isEmpty() ? "绑定后会按系统权限自动向伴侣共享。"
                 : "已绑定。手机权限就绪后自动共享。", 15, INK);
-        var health = card(permissionRows);
-        health.setBackground(round(SOFT, 16));
-        label(health, "本机定位检查", 16, ACCENT).setTypeface(null, Typeface.BOLD);
-        label(health, LocationSharing.diagnostics(), 14, INK);
-        String tip = api.sharingNeedsReview() ? "共享已暂停，可在下方恢复。"
-                : pair.isEmpty() ? "请先在设置中绑定伴侣，再开始运动记录。"
-                : !systemLocationEnabled() || !allowed(Manifest.permission.ACCESS_FINE_LOCATION)
-                ? "先打开系统定位，并选择精确位置。"
-                : LocationSharing.uploadDelayed() ? "待传点会在网络恢复后补传，请检查网络和服务器。"
-                : LocationSharing.waitingForSignal() ? "尝试移至开阔处。锁屏后经常中断时，请检查后台与电池设置。"
-                : "有定位权限仍可能受遮挡影响。请求间隔不代表实际定位间隔。";
-        label(health, tip, 13, MUTED);
         for (int group = 0; group < 3; group++) {
             String heading = group == 0 ? "定位必需" : group == 1 ? "锁屏与恢复" : "其他功能 · 可选";
             label(permissionRows, heading, 16, INK).setTypeface(null, Typeface.BOLD);
@@ -899,7 +965,8 @@ public final class MainActivity extends ComponentActivity {
         String pending = pair.isEmpty() ? "待绑定" : api.sharingNeedsReview() ? "已暂停共享"
                 : !hasLocationPermission() || !systemLocationEnabled() ? "待定位权限"
                 : "正在同步设置";
-        label(permissionRows, "位置与足迹  ·  " + (serverSharing() && hasLocationPermission() && systemLocationEnabled() ? "已启用" : pending), 14, MUTED);
+        label(permissionRows, "位置与足迹  ·  " + (serverSharing() && !api.sharingNeedsReview() && !api.pausePending()
+                && hasLocationPermission() && systemLocationEnabled() ? "已启用" : pending), 14, MUTED);
         label(permissionRows, "自动到离报备  ·  " + featureStatus(self, "journeyEnabled", pending), 14, MUTED);
         label(permissionRows, "伴侣屏幕状态  ·  " + featureStatus(self, "liveScreenEnabled", pending), 14, MUTED);
         label(permissionRows, "应用使用明细  ·  " + (!ScreenTime.allowed(this) ? "待使用情况访问"
@@ -1128,7 +1195,7 @@ public final class MainActivity extends ComponentActivity {
     private void displayLiveScreen(JSONObject partner, long now) {
         JSONObject sample = partner == null ? null : partner.optJSONObject("liveScreen");
         long reportedAt = sample == null ? 0 : sample.optLong("updatedAt");
-        boolean recent = reportedAt > 0 && now - reportedAt <= 120_000;
+        boolean recent = !offline && reportedAt > 0 && now - reportedAt <= 120_000;
         String state = sample == null ? "" : sample.optString("state");
         String caption = switch (state) {
             case "UNLOCKED" -> "◉ 亮屏 · 已解锁";
@@ -1598,6 +1665,9 @@ public final class MainActivity extends ComponentActivity {
         routeHighlight = null;
         updateMap(new JSONArray(), false, "cleared", false);
         if (tab == 0 && partnerSyncLine != null) {
+            stopScreenPulse();
+            partnerScreenLine.setVisibility(View.GONE);
+            partnerAvatar.setText("伴");
             partnerSyncLine.setText("正在读取位置");
             partnerLine.setText("");
             partnerDeviceLine.setVisibility(View.GONE);
@@ -1728,6 +1798,12 @@ public final class MainActivity extends ComponentActivity {
         boolean target = partnerRoute;
         String account = api.accountKey();
         int day = daysBack;
+        if (page == 1 && !java.time.LocalDate.now().equals(routeScreenDay)) {
+            routeHighlight = null;
+            render();
+            refresh(true);
+            return;
+        }
         boolean loadRoute = page == 1 && (displayedRoute == null || recenter
                 || (day == 0 && android.os.SystemClock.elapsedRealtime() - routeLoadedAt >= 60_000));
         String priorPlacesPair = knownPlacesPair;
@@ -1735,6 +1811,7 @@ public final class MainActivity extends ComponentActivity {
         execute(() -> {
             if (api.pausePending()) api.stopSharing();
             JSONObject state = api.getObject("/overview");
+            long receivedAt = android.os.SystemClock.elapsedRealtime();
             JSONObject self = state.optJSONObject("self");
             String pair = state.isNull("pairId") ? "" : state.optString("pairId", "");
             boolean locationUnavailable = !hasLocationPermission() || !systemLocationEnabled();
@@ -1761,7 +1838,9 @@ public final class MainActivity extends ComponentActivity {
                 }
             }
             JSONObject feed = null;
-            if (page == 3 || CompanionNotifications.enabled(this) || page == 0) {
+            // The active location service already polls the feed. Avoid holding
+            // up the two-person map on a second feed request every five seconds.
+            if (page == 3 || (!LocationSharing.running() && (CompanionNotifications.enabled(this) || page == 0))) {
                 CompanionPush.sync(this);
                 try {
                     feed = api.getObject("/feed");
@@ -1788,7 +1867,7 @@ public final class MainActivity extends ComponentActivity {
             if (!pair.isEmpty() && !pair.equals(priorPlacesPair)) {
                 try { places = api.getArray("/saved-places"); } catch (Exception ignored) {}
             }
-            return new Snapshot(state, route, feed, places);
+            return new Snapshot(state, route, feed, places, receivedAt);
         }, state -> {
             refreshing = false;
             if (!authenticated) return;
@@ -1799,6 +1878,8 @@ public final class MainActivity extends ComponentActivity {
             String previousMapKey = amapAndroidKey();
             String previousPair = currentPair();
             overview = state.overview;
+            overviewAt = state.receivedAt;
+            offline = false;
             if (!previousPair.equals(currentPair())) {
                 partnerFocus = false;
                 routeHighlight = null;
@@ -1849,9 +1930,11 @@ public final class MainActivity extends ComponentActivity {
                 refresh(false);
                 return;
             }
-            if (tab == 0 && partnerScreenLine.getVisibility() == View.VISIBLE) {
+            offline = true;
+            if (tab == 0) {
                 stopScreenPulse();
-                displayLiveScreen(overview == null ? null : overview.optJSONObject("partner"), System.currentTimeMillis());
+                updateOverview(false);
+                updatePermissionChip();
             }
             showError(error);
             if (tab == 0 && hint != null && error instanceof java.io.IOException && !(error instanceof Api.Failure)) {
@@ -1861,7 +1944,7 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
-    private record Snapshot(JSONObject overview, RouteData route, JSONObject feed, JSONArray places) {}
+    private record Snapshot(JSONObject overview, RouteData route, JSONObject feed, JSONArray places, long receivedAt) {}
 
     private void updateOverview(boolean recenter) {
         if (overview == null) return;
@@ -1878,7 +1961,8 @@ public final class MainActivity extends ComponentActivity {
             unpairButton.setVisibility(partner != null ? View.VISIBLE : View.GONE);
         }
         if (tab != 0 || self == null) return;
-        long now = overview.optLong("serverTime");
+        partnerContext.setText(partner == null ? "去绑定" : "今日足迹");
+        long now = serverNow();
         if (sosPoint != null) {
             updateMap(new JSONArray(), false, "sos", recenter);
             return;
@@ -1889,16 +1973,20 @@ public final class MainActivity extends ComponentActivity {
         if (device != null) {
             String model = device.optString("model", "");
             if (!model.isEmpty()) screenTime = appendDetail(screenTime, model);
+            long deviceAt = device.optLong("updatedAt");
+            boolean recentDevice = !offline && deviceAt > 0 && now - deviceAt <= 120_000;
+            String motion = recentDevice ? DeviceStatus.motionLabel(device.optString("motion")) : "";
+            if (!motion.isEmpty()) screenTime = appendDetail(screenTime, "移动状态 · " + motion);
             String network = DeviceStatus.networkLabel(device.optString("network"));
             if (!network.isEmpty()) screenTime = appendDetail(screenTime, "最近网络 · " + network);
             long unlock = device.optLong("unlockedAt");
             if (unlock > 0) screenTime = appendDetail(screenTime, "最近解锁 " + clockTime(unlock));
         }
         partnerLine.setText(partner == null ? "伴侣 · 尚未绑定" : partner.optString("displayName"));
-        partnerSyncLine.setText(partner == null ? "" : statusLine(partner, now));
+        partnerSyncLine.setText(partner == null ? "绑定后可查看彼此的位置和手机状态" : statusLine(partner, now, offline));
         displayLiveScreen(partner, now);
         var journey = partner == null ? null : partner.optJSONObject("journey");
-        if (journey != null && now - journey.optLong("updatedAt") <= 240_000) {
+        if (!offline && journey != null && now - journey.optLong("updatedAt") <= 240_000) {
             String status = "STOPPED".equals(journey.optString("state"))
                     ? "在当前区域停留约 " + Math.max(1, (now - journey.optLong("since")) / 60_000) + " 分钟"
                     : "行程中";
@@ -1913,8 +2001,10 @@ public final class MainActivity extends ComponentActivity {
         hint.setClickable(false);
         JSONObject first = self.optJSONObject("lastLocation");
         JSONObject second = partner == null ? null : partner.optJSONObject("lastLocation");
-        if (partner == null) {
-            hint.setText("绑定后会按权限自动同步");
+        if (offline) {
+            hint.setText("连接中断 · 当前显示上次同步记录");
+        } else if (partner == null) {
+            hint.setText("扫码或输入邀请码");
         } else if (api.sharingNeedsReview()) {
             hint.setText("已暂停共享 · 点击恢复");
             hint.setOnClickListener(view -> toggleSharing());
@@ -1928,32 +2018,31 @@ public final class MainActivity extends ComponentActivity {
         } else if (LocationSharing.uploadDelayed()) {
             hint.setText("本机定位待上传 · 正在自动重试");
         } else if (LocationSharing.waitingForSignal()) {
-            hint.setText("本机已超过 2 分钟没有精度在 100 米内的定位 · 查看权限");
-            hint.setOnClickListener(view -> showPermissions());
+            hint.setText("本机定位信号弱 · 等待更新");
         } else if (LocationSharing.lastUploadAt() == 0) {
             hint.setText("同步服务运行中，正在等待首次定位上报");
         } else if (!partner.optBoolean("sharing")) {
             hint.setText("伴侣尚未开启或已暂停共享");
         } else if (second == null) {
             hint.setText("正在等待伴侣首次上报");
-        } else if (!fresh(second, now)) {
+        } else if (!DeviceStatus.fresh(second, now)) {
             hint.setText("伴侣暂未上报新定位");
-        } else if (!fresh(first, now)) {
+        } else if (!DeviceStatus.fresh(first, now)) {
             hint.setText("本机暂未取得新定位");
-        } else if (first != null) {
+        } else if (first.optDouble("accuracy", 999) > 100 || second.optDouble("accuracy", 999) > 100) {
+            hint.setText("定位误差较大 · 暂不估算距离");
+        } else {
             float[] meters = new float[1];
             Location.distanceBetween(first.optDouble("latitude"), first.optDouble("longitude"),
                     second.optDouble("latitude"), second.optDouble("longitude"), meters);
-            hint.setText(meters[0] <= 30 && meters[0] <= first.optDouble("accuracy", 0) + second.optDouble("accuracy", 0)
+            hint.setText(meters[0] <= first.optDouble("accuracy", 0) + second.optDouble("accuracy", 0)
                     ? "两人的定位范围接近" : meters[0] < 1_000 ? "直线距离约 " + Math.round(meters[0]) + " 米"
                     : String.format(Locale.CHINA, "直线距离约 %.1f 公里", meters[0] / 1_000));
-        } else {
-            hint.setText("");
         }
         hint.setVisibility(hint.length() == 0 ? View.GONE : View.VISIBLE);
         JSONArray points = new JSONArray();
-        if (first != null) points.put(drawPoint(first, "我", false, !fresh(first, now)));
-        if (second != null) points.put(drawPoint(second, placeName(second, partner.optString("displayName")), true, !fresh(second, now)));
+        if (first != null) points.put(drawPoint(first, "我", false, offline || !DeviceStatus.fresh(first, now)));
+        if (second != null) points.put(drawPoint(second, placeName(second, partner.optString("displayName")), true, offline || !DeviceStatus.fresh(second, now)));
         updateMap(points, false, partnerFocus && second != null ? "partner" : "live", recenter);
     }
 
@@ -1981,7 +2070,7 @@ public final class MainActivity extends ComponentActivity {
         scroll.addView(layout);
         var dialog = new AlertDialog.Builder(this).setTitle("足迹时间轴").setView(scroll)
                 .setPositiveButton("关闭", null).create();
-        var day = java.time.LocalDate.now().minusDays(daysBack);
+        var day = routeScreenDay.minusDays(daysBack);
         var dateFormat = java.time.format.DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA);
         label(layout, (partnerRoute ? "伴侣" : "我的") + " · " + day.format(dateFormat), 13, MUTED);
         LinearLayout totals = row(layout);
@@ -2020,8 +2109,15 @@ public final class MainActivity extends ComponentActivity {
                 showSegment(fixes, part, stopped);
             });
         }
-        if (!summary.missing().isEmpty()) {
-            String detail = summary.missing().size() + " 段 · 共 " + duration(summary.uncovered() / 1000);
+        var gaps = summary.missing().stream().filter(p -> p.kind() == RouteTimeline.Kind.GAP)
+                .collect(java.util.stream.Collectors.toList());
+        long gapDuration = gaps.stream().mapToLong(RouteTimeline.Part::duration).sum();
+        if (summary.uncovered() > gapDuration) {
+            label(layout, "短时停留或难以判断的时段共 " + duration((summary.uncovered() - gapDuration) / 1000)
+                    + "，未计入移动和长时停留。", 13, MUTED);
+        }
+        if (!gaps.isEmpty()) {
+            String detail = gaps.size() + " 段 · 共 " + duration(gapDuration / 1000);
             Button toggle = button(layout, "展开记录缺口 · " + detail, false, () -> {});
             toggle.setTextSize(13);
             toggle.setBackground(ripple(LINEN, 14));
@@ -2030,8 +2126,9 @@ public final class MainActivity extends ComponentActivity {
             missing.setVisibility(View.GONE);
             layout.addView(missing);
             label(missing, "同一地点的停留可合并显示。记录缺口不计入有效停留。", 13, MUTED);
-            for (var part : summary.missing()) {
-                String reason = part.kind() == RouteTimeline.Kind.GAP ? "期间无有效定位点" : "短时停留或精度不足";
+            for (var part : gaps) {
+                String reason = fixes.optJSONObject(part.last()).optBoolean("breakBefore")
+                        ? "位置跳变，未连接两段轨迹" : "期间无有效定位点";
                 timelineRow(missing, reason, clockRange(clock, part) + "  ·  " + duration(part.duration() / 1000),
                         0xfff4f5f1, MUTED, 7);
             }
@@ -2132,6 +2229,7 @@ public final class MainActivity extends ComponentActivity {
 
     private int routeSampleCount;
     private long routeLoadedAt;
+    private java.time.LocalDate routeScreenDay;
 
     private void updateRoute(RouteData data, boolean recenter) {
         JSONArray route = data.points();
@@ -2163,16 +2261,22 @@ public final class MainActivity extends ComponentActivity {
                     : partnerRoute && !partner.optBoolean("sharing") ? "伴侣暂未共享位置，足迹目前不可查看"
                     : routeSampleCount == 0 ? "这一天没有记录到定位点" : "定位精度不足，暂无法绘制足迹";
         } else if (singleStay) {
-            summary = "主要为停留 · 未识别到明显移动";
+            summary = "有效停留 " + duration(activities.get(0).observed() / 1000);
         } else if (distance >= 50) {
-            summary += String.format(Locale.CHINA, " · 估算路程 %.1f 公里", distance / 1000);
+            long moving = parts.stream().filter(p -> p.kind() == RouteTimeline.Kind.MOVING)
+                    .mapToLong(RouteTimeline.Part::duration).sum();
+            summary = (distance < 1000 ? "约 " + Math.round(distance) + " 米"
+                    : String.format(Locale.CHINA, "约 %.2f 公里", distance / 1000))
+                    + " · 移动 " + duration(moving / 1000);
         }
-        if (routeSampleCount != route.length()) summary += " · 原始采样 " + routeSampleCount + " 个";
+        if (parts.stream().anyMatch(p -> p.kind() == RouteTimeline.Kind.GAP)) summary += " · 有记录缺口";
+        if (route.length() > 1) summary += " · 截至 " + clock.format(new java.util.Date(
+                route.optJSONObject(route.length() - 1).optLong("recordedAt")));
         if (routeHighlight == null) hint.setText(summary);
         updateMap(points, true, "route:" + partnerRoute + ":" + daysBack, recenter);
     }
 
-    private static String statusLine(JSONObject status, long now) {
+    static String statusLine(JSONObject status, long now, boolean offline) {
         JSONObject point = status.optJSONObject("lastLocation");
         if (!status.optBoolean("sharing")) return status.optBoolean("locationUnavailable")
                 ? "定位权限或定位服务未就绪" : "对方暂未共享位置";
@@ -2182,11 +2286,8 @@ public final class MainActivity extends ComponentActivity {
         long minutes = Math.max(0, (now - point.optLong("recordedAt")) / 60_000);
         String time = minutes < 1 ? "刚刚更新" : minutes < 60 ? minutes + " 分钟前"
                 : minutes < 1440 ? minutes / 60 + " 小时前" : minutes / 1440 + " 天前";
-        return "位置 " + time + (fresh(point, now) ? "" : " · 上次记录") + energy;
-    }
-
-    private static boolean fresh(JSONObject point, long now) {
-        return point != null && now - point.optLong("recordedAt") <= 240_000;
+        if (offline || !DeviceStatus.fresh(point, now)) return "上次记录 " + clockTime(point.optLong("recordedAt")) + energy;
+        return "位置 " + time + energy + (point.optDouble("accuracy") > 100 ? " · 大致位置" : "");
     }
 
     private static JSONObject drawPoint(JSONObject point, String label, boolean partner, boolean past) {
@@ -2259,8 +2360,15 @@ public final class MainActivity extends ComponentActivity {
         busy = false;
         if (sosFixRequest != null) sosFixRequest.cancel();
         if (permissionDialog != null) permissionDialog.dismiss();
+        if (diagnosticsDialog != null) diagnosticsDialog.dismiss();
         stopPositionCollection();
         authenticated = false;
+        permissionPromptShown = false;
+        offline = false;
+        partnerRoute = true;
+        daysBack = 0;
+        displayedRoute = null;
+        displayedParts = java.util.List.of();
         if (mapPrivacyDialog != null) mapPrivacyDialog.dismiss();
         LiveWidget.update(this, null);
         CompanionNotifications.cancel(this);

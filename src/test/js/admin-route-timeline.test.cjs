@@ -48,3 +48,18 @@ test('a cycling trace stays separate across a real outage', () => {
     assert.equal(parts.filter(p => p.kind === 'gap').length, 1);
     assert.ok(parts.reduce((sum, part) => sum + part.meters, 0) > 3800);
 });
+
+test('a confirmed fix after a bad initial position starts a new leg without charging for a jump', () => {
+    const raw = [fix(0, 34.70, 80), ...Array.from({length: 11}, (_, i) => fix((i + 1) / 30, 34.75 + i * .00016))];
+    const result = process(raw);
+    assert.equal(result.parts[0].kind, 'gap');
+    assert.equal(result.parts[1].kind, 'moving');
+    assert.ok(result.parts[1].meters > 170 && result.parts[1].meters < 190);
+    assert.equal(result.fixes.at(-1).latitude, raw.at(-1).latitude);
+});
+
+test('a lone jump at the end cannot invent a trip', () => {
+    const result = process([fix(0), fix(.05), fix(.10, 34.751)]);
+    assert.equal(result.fixes.at(-1).latitude, 34.75);
+    assert.ok(result.parts.every(p => p.meters === 0));
+});

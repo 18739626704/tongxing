@@ -21,6 +21,12 @@ final class DeviceStatus {
         sample.put("networkType", type);
     }
 
+    static boolean fresh(JSONObject point, long now) {
+        if (point == null) return false;
+        long age = now - point.optLong("recordedAt");
+        return age >= -30_000 && age <= 120_000;
+    }
+
     static String motionLabel(String value) {
         return switch (value) {
             case "STILL" -> "停留中";

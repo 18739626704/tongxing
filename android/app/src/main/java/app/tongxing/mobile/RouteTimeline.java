@@ -43,7 +43,7 @@ final class RouteTimeline {
             long elapsed = to - from;
             Kind kind;
             double meters = 0;
-            if (elapsed > MAX_QUIET_GAP || (elapsed > MAX_MOVING_GAP && !sameQuietArea(anchor, first, second, distance))) {
+            if (second.optBoolean("breakBefore") || elapsed > MAX_QUIET_GAP || (elapsed > MAX_MOVING_GAP && !sameQuietArea(anchor, first, second, distance))) {
                 kind = Kind.GAP;
                 anchor = second;
             } else if (first.optDouble("accuracy", 999) > 100 || second.optDouble("accuracy", 999) > 100) {
@@ -51,6 +51,8 @@ final class RouteTimeline {
                 anchor = second;
             } else {
                 if (anchor == null || anchor.optDouble("accuracy", 999) > 100) anchor = first;
+                if (anchor.optDouble("accuracy") > 50 && second.optDouble("accuracy") <= 20
+                        && withinUncertainty(anchor, second, distance)) anchor = second;
                 Location.distanceBetween(anchor.optDouble("latitude"), anchor.optDouble("longitude"),
                         second.optDouble("latitude"), second.optDouble("longitude"), distance);
                 double margin = margin(anchor, second);
@@ -124,6 +126,12 @@ final class RouteTimeline {
             if (meters[0] > AREA_RADIUS_METERS) return false;
         }
         return true;
+    }
+
+    private static boolean withinUncertainty(JSONObject first, JSONObject second, float[] distance) {
+        Location.distanceBetween(first.optDouble("latitude"), first.optDouble("longitude"),
+                second.optDouble("latitude"), second.optDouble("longitude"), distance);
+        return distance[0] <= margin(first, second);
     }
 
     private static boolean sameQuietArea(JSONObject anchor, JSONObject first, JSONObject second, float[] distance) {

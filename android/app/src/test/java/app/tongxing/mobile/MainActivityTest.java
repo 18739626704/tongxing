@@ -36,6 +36,16 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, application = Application.class)
 public class MainActivityTest {
+    @Test public void staleOrOfflineLocationsNeverClaimJustUpdated() {
+        long now = System.currentTimeMillis();
+        var partner = Api.json("sharing", true, "lastLocation",
+                Api.json("recordedAt", now, "battery", 35, "accuracy", 12));
+        assertTrue(MainActivity.statusLine(partner, now, false).contains("刚刚更新"));
+        assertTrue(MainActivity.statusLine(partner, now, true).contains("上次记录"));
+        assertTrue(MainActivity.statusLine(partner, now + 121000, false).contains("上次记录"));
+        assertTrue(MainActivity.statusLine(partner, now - 60000, false).contains("上次记录"));
+    }
+
     @Test
     public void serverAddressDefaultsToHttpsForDomainsAndIps() throws Exception {
         assertEquals("https://share.example.com", Api.validateBase(" share.example.com/ "));
@@ -262,6 +272,10 @@ public class MainActivityTest {
                 assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, web.getLayoutParams().height);
                 assertTrue(web.getParent() instanceof android.widget.FrameLayout);
                 assertFalse(text(root, "应用时长").isShown());
+                assertNull(text(root, "运动记录"));
+                assertNull(text(root, "定位检查"));
+                assertNull(text(root, "定位诊断"));
+                assertTrue(text(root, "今日足迹").isShown());
                 text(root, "Bob").performClick();
                 var focused = org.robolectric.util.ReflectionHelpers.<JSONObject>getField(activity, "mapData");
                 assertEquals("partner", focused.optString("mode"));
@@ -309,6 +323,18 @@ public class MainActivityTest {
 
                 text(root, "设置").performClick();
                 assertNotNull(text(root, "权限与共享"));
+                assertNotNull(text(root, "帮助与诊断"));
+                text(root, "定位诊断").performClick();
+                var diagnostics = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertTrue(diagnostics.isShowing());
+                assertNull(text(diagnostics.getWindow().getDecorView(), "定位必需"));
+                diagnostics.dismiss();
+                text(root, "权限与共享").performClick();
+                var permissions = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertNotNull(text(permissions.getWindow().getDecorView(), "定位必需"));
+                assertNull(text(permissions.getWindow().getDecorView(), "定位诊断"));
+                assertNull(text(permissions.getWindow().getDecorView(), "本机定位检查"));
+                permissions.dismiss();
                 assertNotNull(text(root, "修改密码"));
                 assertNotNull(text(root, "编辑显示名称"));
                 assertNull(text(root, "启用高德地点名称"));
@@ -373,11 +399,7 @@ public class MainActivityTest {
                 shadowOf(manager).setProviderEnabled(LocationManager.GPS_PROVIDER, true);
                 service.onStartCommand(new Intent().putExtra(LocationSharing.KEY, key), 0, 1);
                 assertTrue(LocationSharing.running());
-                service.onStartCommand(new Intent(LocationSharing.SPORT), 0, 2);
-                assertTrue(LocationSharing.sport());
-                assertTrue(LocationSharing.diagnostics().contains("请求间隔 2 秒"));
-                service.onStartCommand(new Intent(LocationSharing.AUTO), 0, 3);
-                assertFalse(LocationSharing.sport());
+                assertEquals(3000L, LocationSharing.requestedIntervalMs());
                 assertNotNull(shadowOf(service).getLastForegroundNotification());
                 await(checkedFeed::get);
                 incomingMessage.set(true);
@@ -397,9 +419,11 @@ public class MainActivityTest {
                 fix.setLatitude(34.75);
                 fix.setLongitude(113.65);
                 fix.setAccuracy(8);
+                fix.setSpeed(7f);
                 fix.setTime(System.currentTimeMillis());
                 fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
                 service.onLocationChanged(fix);
+                assertEquals(2000L, LocationSharing.requestedIntervalMs());
                 await(() -> uploads.size() == 1);
                 long expires = System.nanoTime() + Duration.ofSeconds(6).toNanos();
                 while (uploads.size() < 2 && System.nanoTime() < expires) {
@@ -415,6 +439,63 @@ public class MainActivityTest {
                 await(() -> paused.get() && !api.pausePending());
                 assertTrue(shadowOf(service).isStoppedBySelf());
                 assertTrue(api.sharingNeedsReview());
+            } finally {
+                controller.destroy();
+            }
+        }
+    }
+
+    @Test public void delayedBurstPublishesNewestFirstAndPausePreventsMoreUploads() throws Exception {
+        var received = new ConcurrentLinkedQueue<Long>();
+        try (var server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override public MockResponse dispatch(RecordedRequest req) {
+                    return switch (req.getRequestUrl().encodedPath()) {
+                        case "/api/csrf" -> reply(200, Api.json("header", "X-CSRF-TOKEN", "token", "test").toString());
+                        case "/api/login" -> reply(204, "").setHeader("Set-Cookie", "JSESSIONID=test; Path=/; HttpOnly");
+                        case "/api/feed" -> reply(200, "{}");
+                        case "/api/positions" -> {
+                            try { received.add(new JSONObject(req.getBody().readUtf8()).getLong("recordedAt")); }
+                            catch (org.json.JSONException e) { yield reply(400, "{}"); }
+                            yield reply(204, "");
+                        }
+                        default -> reply(404, "");
+                    };
+                }
+            });
+            server.start();
+            Application app = RuntimeEnvironment.getApplication();
+            shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION);
+            Api api = Api.get(app);
+            api.authenticate("http://127.0.0.1:" + server.getPort(), "batch", "TestPassword123", false);
+            var controller = Robolectric.buildService(LocationSharing.class).create();
+            try {
+                var service = controller.get();
+                shadowOf(service.getSystemService(LocationManager.class)).setProviderEnabled(LocationManager.GPS_PROVIDER, true);
+                service.onStartCommand(new Intent().putExtra(LocationSharing.KEY, "batch"), 0, 1);
+                long start = SystemClock.elapsedRealtime();
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(100));
+                long wall = System.currentTimeMillis();
+                var burst = new ArrayList<Location>();
+                for (int i = 1; i <= 10; i++) {
+                    var fix = new Location(LocationManager.GPS_PROVIDER);
+                    fix.setSpeed(6);
+                    fix.setAccuracy(7);
+                    fix.setLatitude(34.75 + i * .0005);
+                    fix.setLongitude(113.65);
+                    fix.setTime(wall - 100_000L + 10_000L * i);
+                    fix.setElapsedRealtimeNanos((start + 10_000L * i) * 1_000_000);
+                    burst.add(fix);
+                }
+                service.onLocationChanged(burst);
+                service.onLocationChanged(burst);
+                await(() -> received.size() >= 10);
+                assertEquals(Long.valueOf(wall), received.peek());
+                assertEquals(10, new java.util.HashSet<>(received).size());
+                api.withdrawSharing();
+                service.onLocationChanged(burst);
+                assertTrue(shadowOf(service).isStoppedBySelf());
+                assertEquals(10, received.size());
             } finally {
                 controller.destroy();
             }

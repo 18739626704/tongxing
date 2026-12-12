@@ -27,9 +27,11 @@ public final class LocationSharing extends Service implements LocationListener {
     static final String RESTORE = "app.tongxing.mobile.RESTORE_LOCATION";
     static final String STOP = "app.tongxing.mobile.STOP";
     private static final String CHANNEL = "location_sharing";
-    static final String SPORT = "app.tongxing.mobile.SPORT";
-    static final String AUTO = "app.tongxing.mobile.AUTO";
-    private static volatile long sportUntil;
+    private static volatile long lastStored;
+    private static volatile long lastConfirmed;
+    private static volatile int rejected;
+    private static volatile int recoveries;
+    private static volatile String source = "";
     private static volatile long lastSample;
     private static volatile int accuracyMeters;
     private static volatile int backlog;
@@ -40,33 +42,28 @@ public final class LocationSharing extends Service implements LocationListener {
     private long nextRecovery;
     private long lastGoodSignal;
     private float previousAccuracy;
-    private final Runnable endSport = () -> setSport(false);
-
-    static boolean sport() { return sportUntil > SystemClock.elapsedRealtime(); }
-
-    static String diagnostics() {
-        if (!running) return "定位服务未运行";
-        long now = SystemClock.elapsedRealtime();
-        String mode = sport() ? "运动记录 · 剩余 " + ((sportUntil - now + 59_999) / 60_000) + " 分钟" : "自动记录";
-        String signal = lastSample == 0 ? "等待信号" : (now - lastSample) / 1000 + " 秒前 · 估计误差 " + accuracyMeters + " 米";
-        String uploaded = lastUploadAt == 0 ? "尚未成功" : Math.max(0, System.currentTimeMillis() - lastUploadAt) / 1000 + " 秒前";
-        return mode + " · 请求间隔 " + requestMs / 1000 + " 秒\n最近定位  " + signal
-                + "\n上次上传  " + uploaded + " · 待传 " + backlog + " 个点";
+    private static String age(long now, long when) {
+        if (when == 0) return "等待首次更新";
+        long seconds = Math.max(0, now - when) / 1000;
+        return seconds < 60 ? seconds + " 秒前" : seconds / 60 + " 分钟前";
     }
 
-    private void setSport(boolean enabled) {
-        main.removeCallbacks(endSport);
-        if (shareKey == null) return;
-        sportUntil = enabled ? SystemClock.elapsedRealtime() + 7_200_000L : 0;
-        if (enabled) main.postDelayed(endSport, 7_200_000L);
-        adjustSampling();
-        startForeground(41, notification());
+    static String diagnostics() {
+        if (!running) return "当前未运行定位服务";
+        long now = SystemClock.elapsedRealtime();
+        String signal = lastSample == 0 ? "等待信号" : source + " · 估计误差 " + accuracyMeters + " 米";
+        return "系统定位  " + age(now, lastSample) + "\n" + signal
+                + "\n当前请求间隔 " + requestMs / 1000 + " 秒"
+                + "\n最近有效点  " + age(now, latestUsable)
+                + "\n最近入队  " + age(now, lastStored)
+                + "\n上次上传成功  " + age(now, lastConfirmed)
+                + "\n待上传  " + backlog + " 个点  ·  服务端拒收 " + rejected + " 个点"
+                + "\n本次信号重试  " + recoveries + " 次";
     }
 
     private long providerInterval(long now) {
-        if (sport()) return 2_000;
-        if (now < recoveryUntil) return 3_000;
-        return cadence.providerInterval(now);
+        long automatic = cadence.providerInterval(now);
+        return now < recoveryUntil ? Math.min(3_000, automatic) : automatic;
     }
 
     private final LocationCadence cadence = new LocationCadence();
@@ -85,6 +82,7 @@ public final class LocationSharing extends Service implements LocationListener {
     }
     static boolean uploadDelayed() { return uploadDelayed; }
 
+    static long requestedIntervalMs() { return requestMs; }
     static boolean running() { return running; }
     static long lastUploadAt() { return lastUploadAt; }
 
@@ -125,7 +123,10 @@ public final class LocationSharing extends Service implements LocationListener {
     private final android.hardware.SensorEventListener stepListener = new android.hardware.SensorEventListener() {
         @Override public void onSensorChanged(android.hardware.SensorEvent event) {
             if (shareKey == null) return;
-            cadence.step(SystemClock.elapsedRealtime());
+            long now = SystemClock.elapsedRealtime();
+            long at = event.timestamp / 1_000_000L;
+            if (at < startedAt || at > now || now - at > 30_000) return;
+            cadence.step(at);
             adjustSampling();
         }
 
@@ -147,7 +148,7 @@ public final class LocationSharing extends Service implements LocationListener {
         if (sensor != null) {
             try {
                 listeningForSteps = manager.registerListener(stepListener, sensor,
-                        android.hardware.SensorManager.SENSOR_DELAY_NORMAL, 10_000_000, main);
+                        android.hardware.SensorManager.SENSOR_DELAY_NORMAL, 2_000_000, main);
             } catch (SecurityException denied) {
                 listeningForSteps = false;
             }
@@ -157,6 +158,13 @@ public final class LocationSharing extends Service implements LocationListener {
     private boolean screenReceiverRegistered;
     private final android.content.BroadcastReceiver screenChanges = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
+            if (LocationManager.PROVIDERS_CHANGED_ACTION.equals(intent.getAction())) {
+                if (shareKey != null) {
+                    main.removeCallbacks(retryProviders);
+                    main.postDelayed(retryProviders, 500);
+                }
+                return;
+            }
             notifications.execute(LocationSharing.this::reportScreen);
         }
     };
@@ -202,11 +210,6 @@ public final class LocationSharing extends Service implements LocationListener {
         if (!api.hasSession() || api.pausePending() || api.sharingNeedsReview()) {
             stopSelf();
             return START_NOT_STICKY;
-        }
-        if (intent != null && (SPORT.equals(intent.getAction()) || AUTO.equals(intent.getAction()))) {
-            if (shareKey == null) { stopSelf(); return START_NOT_STICKY; }
-            setSport(SPORT.equals(intent.getAction()));
-            return START_STICKY;
         }
         if (intent == null || RESTORE.equals(intent.getAction())) {
             if (android.os.Build.VERSION.SDK_INT >= 29 && checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
@@ -268,9 +271,15 @@ public final class LocationSharing extends Service implements LocationListener {
     private void checkProviders() {
         if (shareKey == null) return;
         long now = SystemClock.elapsedRealtime();
-        if (sportUntil != 0 && now >= sportUntil) setSport(false);
+        Api api = Api.get(this);
+        if (!api.hasSession() || !sharingAccount.equals(api.accountKey()) || api.sharingNeedsReview()
+                || api.pausePending() || !hasLocationPermission()) {
+            stopSelf();
+            return;
+        }
         // Low-quality network callbacks must not conceal a stalled GPS stream.
         if (now >= nextRecovery && (now - lastProviderFix >= 45_000 || now - lastGoodSignal >= 60_000)) {
+            recoveries++;
             recoveryUntil = now + 30_000;
             nextRecovery = now + 90_000;
             subscribe();
@@ -297,7 +306,8 @@ public final class LocationSharing extends Service implements LocationListener {
         startedAt = SystemClock.elapsedRealtime();
         latestUsable = 0;
         fixes.reset(startedAt);
-        sportUntil = lastSample = lastFreshAttempt = nextAttempt = 0;
+        lastStored = lastConfirmed = lastSample = lastFreshAttempt = nextAttempt = 0;
+        rejected = recoveries = 0;
         previousAccuracy = Float.POSITIVE_INFINITY;
         backlog = pending.size(sharingAccount, key);
         lastGoodSignal = startedAt;
@@ -328,6 +338,7 @@ public final class LocationSharing extends Service implements LocationListener {
     private void registerScreenChanges() {
         var filter = new android.content.IntentFilter(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(LocationManager.PROVIDERS_CHANGED_ACTION);
         filter.addAction(Intent.ACTION_USER_PRESENT);
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(screenChanges, filter, RECEIVER_NOT_EXPORTED);
         else registerReceiver(screenChanges, filter);
@@ -336,6 +347,7 @@ public final class LocationSharing extends Service implements LocationListener {
 
     @SuppressLint("MissingPermission")
     private void subscribe() {
+        if (shareKey == null) return;
         locations = getSystemService(LocationManager.class);
         main.removeCallbacks(retryProviders);
         boolean fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
@@ -372,15 +384,43 @@ public final class LocationSharing extends Service implements LocationListener {
                 || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
+    @Override public void onProviderEnabled(String provider) {
+        if (shareKey == null) return;
+        recoveryUntil = SystemClock.elapsedRealtime() + 30_000;
+        main.removeCallbacks(retryProviders);
+        main.post(retryProviders);
+    }
+
+    @Override public void onProviderDisabled(String provider) {
+        if (shareKey == null) return;
+        if (LocationManager.GPS_PROVIDER.equals(provider)) lastAccurateGps = 0;
+        main.removeCallbacks(retryProviders);
+        main.postDelayed(retryProviders, 1_000);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onStatusChanged(String provider, int status, android.os.Bundle extras) {}
+
     @Override
     public void onLocationChanged(Location location) {
         acceptFix(location);
+        upload();
     }
 
     @Override
     public void onLocationChanged(java.util.List<Location> batch) {
-        // During screen-off delivery several minutes of real fixes can arrive together.
-        for (Location fix : batch) acceptFix(fix);
+        // Commit a screen-off burst before choosing a sample to send. Otherwise
+        // the first (oldest) fix can block the live position on a slow connection.
+        if (shareKey == null || batch.isEmpty()) return;
+        var db = pending.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (Location fix : batch) acceptFix(fix);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        upload();
     }
 
     private void acceptFix(Location location) {
@@ -395,25 +435,30 @@ public final class LocationSharing extends Service implements LocationListener {
         float accuracy = location.getAccuracy();
         if (!fixes.valid(fixAt, now) || !location.hasAccuracy() || !Float.isFinite(accuracy)
                 || accuracy < 0 || accuracy > 10_000) return;
+        boolean gps = LocationManager.GPS_PROVIDER.equals(location.getProvider());
         if (fixAt >= lastSample) {
+            source = gps ? "GPS" : "网络定位";
             lastSample = fixAt;
             accuracyMeters = Math.round(accuracy);
         }
         if (accuracy <= 35) lastGoodSignal = Math.max(lastGoodSignal, fixAt);
         if (accuracy <= 100) latestUsable = Math.max(latestUsable, fixAt);
+        else if (latestUsable > 0 && fixAt - latestUsable < 45_000) return;
         if (!fixes.delayed(fixAt)) {
             lastProviderFix = fixAt;
-            if (LocationManager.GPS_PROVIDER.equals(location.getProvider()) && accuracy <= 60) {
+            if (gps && accuracy <= 25) {
                 lastAccurateGps = fixAt;
-            } else if (lastAccurateGps > 0 && fixAt - lastAccurateGps < 45_000 && accuracy > 60) {
+            } else if (lastAccurateGps > 0 && fixAt - lastAccurateGps < 20_000
+                    && accuracy > Math.max(25, previousAccuracy * 2)) {
                 return;
             }
             cadence.fix(location, fixAt);
             adjustSampling();
         }
         boolean live = !fixes.delayed(fixAt);
-        long interval = sport() ? 1_750 : cadence.interval(fixAt);
-        if (live && accuracy <= 25 && accuracy * 2 < previousAccuracy) interval = Math.min(interval, 1_000);
+        long interval = cadence.interval(fixAt);
+        if (!live && accuracy <= 25) interval = 1_750;
+        if (live && accuracy <= 25 && accuracy * 2 < previousAccuracy) interval = 1;
         if (!fixes.accept(fixAt, now, accuracy <= 100, interval)) return;
         if (live) previousAccuracy = accuracy;
         BatteryManager battery = getSystemService(BatteryManager.class);
@@ -422,9 +467,9 @@ public final class LocationSharing extends Service implements LocationListener {
                 "latitude", location.getLatitude(), "longitude", location.getLongitude(),
                 "accuracy", location.getAccuracy(), "battery", Math.max(-1, Math.min(100, level)),
                 "charging", battery.isCharging(), "recordedAt", location.getTime());
-        pending.add(sharingAccount, shareKey, sample);
+        if (!pending.add(sharingAccount, shareKey, sample)) return;
+        lastStored = Math.max(lastStored, fixAt);
         backlog++;
-        upload();
     }
 
     private void upload() {
@@ -436,6 +481,8 @@ public final class LocationSharing extends Service implements LocationListener {
         JSONObject sample = pending.next(sharingAccount, shareKey, recent);
         if (sample == null) {
             backlog = pending.size(sharingAccount, shareKey);
+            if (backlog == 0) uploadDelayed = false;
+            else main.post(retry);
             return;
         }
         if (recent) lastFreshAttempt = elapsed;
@@ -483,7 +530,10 @@ public final class LocationSharing extends Service implements LocationListener {
                     return;
                 }
                 uploadDelayed = status != 204 && status != 400;
-                if (status == 204) lastUploadAt = System.currentTimeMillis();
+                if (status == 204) {
+                    lastUploadAt = System.currentTimeMillis();
+                    lastConfirmed = SystemClock.elapsedRealtime();
+                } else if (status == 400) rejected++;
                 if (status == 204 || status == 400) {
                     nextAttempt = 0;
                     pending.remove(sample);
@@ -542,7 +592,7 @@ public final class LocationSharing extends Service implements LocationListener {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL).setSmallIcon(app.tongxing.mobile.R.drawable.ic_position)
-                .setContentTitle(sport() ? "同行正在共享位置 · 运动记录中" : "同行正在共享位置").setContentText("轻触查看同步状态和共享授权")
+                .setContentTitle("同行正在共享位置").setContentText("轻触查看同步状态和共享授权")
                 .setOngoing(true).setContentIntent(open).build();
     }
 
@@ -564,7 +614,7 @@ public final class LocationSharing extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         running = false;
-        sportUntil = backlog = 0;
+        backlog = 0;
         uploadDelayed = false;
         lastUploadAt = 0;
         shareKey = null;

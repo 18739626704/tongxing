@@ -47,7 +47,11 @@ curl -fsS https://share.example.com/api/health
 | `REGISTRATION_ENABLED` | 可选，默认允许注册 |
 | 地图、推送与管理员 | 参照上表的可选变量 |
 
-已有 MySQL 和 HTTPS 反向代理时，也可用 JDK 21 执行 `mvn verify`，设置同一组环境变量后用 `java -jar target/tongxing-server-0.8.0.jar` 启动，再由反向代理把 HTTPS 转发到 8080。正式部署保持 `SECURE_COOKIE=true`。
+已有 MySQL 和 HTTPS 反向代理时，也可用 JDK 21 执行 `mvn verify`，设置同一组环境变量后用 `java -jar target/tongxing-server-0.9.0.jar` 启动，再由反向代理把 HTTPS 转发到 8080。正式部署保持 `SECURE_COOKIE=true`。
+
+### 使用 0.9.0 发布包更新已有服务
+
+在[发布页](https://github.com/18739626704/tongxing/releases/tag/v0.9.0-preview)下载服务端 JAR 与 SHA256SUMS。在下载目录执行 `sha256sum -c --ignore-missing SHA256SUMS`，确认 JAR 校验成功。保留原有环境变量与数据库，备份后使用 JDK 21 运行 `java -jar tongxing-server-0.9.0.jar`。Docker 部署可继续按上面的方式更新镜像。检查健康接口和现有账号后再恢复访问。本次相对 0.8.0 没有新增数据库迁移。
 
 ## 手机注册
 
@@ -61,7 +65,7 @@ curl -fsS https://share.example.com/api/health
 
 ### 高德
 
-从 0.7.1 起，标准 APK 同时包含高德 Android SDK 和 OpenStreetMap。无 Android Key 或用户尚未同意高德隐私说明时，自动显示 OpenStreetMap 街道底图，无需到设置中勾选。配置 Android Key 后，标准 APK 登录并同步配置时会提示首次隐私确认。同意后自动切换，之后无需再次选地图。旧版轻量 APK 或通过 `-PtongxingAmap=false` 构建的 APK 需升级到含 SDK 的标准 APK 才能使用高德。
+从 0.7.1 起，标准 APK 同时包含高德 Android SDK 和 OpenStreetMap。无 Android Key 或用户尚未同意高德隐私说明时，自动显示 OpenStreetMap 街道底图，无需到设置中勾选。配置 Android Key 后，在「设置 → 启用高德地图」确认隐私说明。体验版包名分别是 `app.tongxing.mobile.preview090` 与 `app.tongxing.mobile.hosted.preview090`，请使用下载 APK 对应的签名指纹。旧版轻量 APK 或通过 `-PtongxingAmap=false` 构建的 APK 需升级到含 SDK 的标准 APK 才能使用高德。
 
 1. 在[高德开放平台控制台](https://console.amap.com/)进入「应用管理 → 我的应用」，创建一个应用。
 2. 添加 Key，服务平台选「Android 平台 SDK」。包名填 `app.tongxing.mobile`，SHA1 填该 APK 的实际发布证书指纹。可用 `apksigner verify --print-certs <APK>` 查看。把这一项填到服务端的 `AMAP_ANDROID_KEY`。

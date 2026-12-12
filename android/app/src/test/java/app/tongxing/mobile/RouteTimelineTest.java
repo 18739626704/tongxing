@@ -126,7 +126,7 @@ public class RouteTimelineTest {
         position.setSpeed(8f);
         position.setSpeedAccuracyMetersPerSecond(.5f);
         tracker.fix(position, 500000);
-        assertEquals(LocationCadence.MOVING_INTERVAL, tracker.interval(500000));
+        assertEquals(1_750, tracker.interval(500000));
     }
 
     @Test public void denseWalkTurnsWithoutBecomingDozensOfShortStops() {
@@ -146,10 +146,10 @@ public class RouteTimelineTest {
 
     @Test public void providerSpeedsUpForStepsAndRelaxesAfterTwoMinutes() {
         var cadence = new LocationCadence();
-        assertEquals(15_000, cadence.providerInterval(1_000));
+        assertEquals(10_000, cadence.providerInterval(1_000));
         cadence.step(2_000);
-        assertEquals(5_000, cadence.providerInterval(3_000));
-        assertEquals(15_000, cadence.providerInterval(122_000));
+        assertEquals(3_000, cadence.providerInterval(3_000));
+        assertEquals(10_000, cadence.providerInterval(122_000));
     }
 
     @Test public void speedWithoutUncertaintyAndShortWalkBothWakeSampling() {
@@ -158,14 +158,78 @@ public class RouteTimelineTest {
         start.setAccuracy(6);
         start.setSpeed(2);
         cadence.fix(start, 1_000);
-        assertEquals(5_000, cadence.providerInterval(1_001));
+        assertEquals(3_000, cadence.providerInterval(1_001));
         cadence.reset();
         start.removeSpeed();
         cadence.fix(start, 5_000);
         var next = new android.location.Location(start);
         next.setLatitude(.00011);
         cadence.fix(next, 20_000);
-        assertEquals(5_000, cadence.providerInterval(20_001));
+        assertEquals(3_000, cadence.providerInterval(20_001));
+    }
+
+    @Test public void longStationaryPeriodToRideAndTrafficLightRequiresNoManualAction() {
+        var cadence = new LocationCadence();
+        var window = new FixWindow();
+        window.reset(1_000);
+        var p = new android.location.Location("gps");
+        p.setAccuracy(6);
+        long now = 1_000;
+        for (int i = 0; i <= 360; i++, now += 10_000) {
+            cadence.fix(p, now);
+            window.accept(now, now, true, cadence.interval(now));
+        }
+        assertEquals(10_000, cadence.providerInterval(now));
+        p.setSpeed(6f);
+        p.setLatitude(.00045);
+        cadence.fix(p, now);
+        assertEquals(2_000, cadence.providerInterval(now));
+        assertTrue(window.accept(now, now, true, cadence.interval(now)));
+        p.setSpeed(0);
+        cadence.fix(p, now + 40_000);
+        assertEquals(3_000, cadence.providerInterval(now + 40_000));
+        assertEquals(10_000, cadence.providerInterval(now + 121_000));
+        cadence.step(now + 122_000);
+        assertEquals(3_000, cadence.providerInterval(now + 122_000));
+    }
+
+    @Test public void tentativeDisplacementAccumulatesButBadFixesDoNotTriggerFastSampling() {
+        var c = new LocationCadence();
+        var p = new android.location.Location("gps");
+        p.setAccuracy(6);
+        c.fix(p, 1_000);
+        p.setLatitude(.00006);
+        c.fix(p, 11_000);
+        assertEquals(3_000, c.providerInterval(11_000));
+        p.setLatitude(.00012);
+        c.fix(p, 14_000);
+        assertEquals(3_000, c.providerInterval(44_000));
+        p.setAccuracy(150);
+        p.setSpeed(12);
+        p.setLatitude(.01);
+        c.fix(p, 150_000);
+        assertEquals(10_000, c.providerInterval(150_000));
+    }
+
+    @Test public void confirmedRecoveryAfterBadFirstFixStartsFreshWithoutArtificialMileage() {
+        var raw = new JSONArray();
+        raw.put(point(1_000, 34.70, 80));
+        for (int i = 0; i <= 10; i++) raw.put(point(3_000 + i * 2_000, 34.75 + i * .00016, 8));
+        var stable = RouteStabilizer.stabilize(raw);
+        var parts = RouteTimeline.build(stable);
+        assertEquals(RouteTimeline.Kind.GAP, parts.get(0).kind());
+        assertEquals(RouteTimeline.Kind.MOVING, parts.get(1).kind());
+        assertTrue(parts.get(1).meters() > 170 && parts.get(1).meters() < 190);
+        assertEquals(34.7516, stable.optJSONObject(11).optDouble("latitude"), .000001);
+    }
+
+    @Test public void isolatedLastJumpIsNotAcceptedAsADestination() {
+        var raw = new JSONArray();
+        raw.put(point(1_000, 34.75, 8));
+        raw.put(point(4_000, 34.75, 8));
+        raw.put(point(7_000, 34.751, 8));
+        var stable = RouteStabilizer.stabilize(raw);
+        assertEquals(34.75, stable.optJSONObject(2).optDouble("latitude"), .000001);
     }
 
     private static org.json.JSONObject point(long timestamp, double latitude, double accuracy) {

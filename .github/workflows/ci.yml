@@ -18,6 +18,7 @@ jobs:
           java-version: '21'
           cache: maven
       - run: mvn --batch-mode verify
+      - run: node --test src/test/js/admin-route-timeline.test.cjs
 
   android:
     runs-on: ubuntu-latest
@@ -35,3 +36,4 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
       - run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
+      - run: ./gradlew --no-daemon -PtongxingPreview=true -PtongxingHosted=true testDebugUnitTest --tests app.tongxing.mobile.HostedEditionTest assembleRelease
