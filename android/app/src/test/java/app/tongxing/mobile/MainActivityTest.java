@@ -504,7 +504,7 @@ public class MainActivityTest {
             try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
                 MainActivity activity = controller.get();
                 View root = activity.findViewById(android.R.id.content);
-                await(() -> text(root, "位置权限未就绪，点右上角「权限」") != null);
+                await(() -> text(root, "位置权限未就绪 · 点击检查") != null);
                 assertNull(startBody.get());
                 shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION);
                 activity.onRequestPermissionsResult(11, new String[]{Manifest.permission.ACCESS_FINE_LOCATION},
