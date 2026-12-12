@@ -28,11 +28,14 @@ public final class LocationSharing extends Service implements LocationListener {
     static final String STOP = "app.tongxing.mobile.STOP";
     private static final String CHANNEL = "location_sharing";
     private final LocationCadence cadence = new LocationCadence();
-    private long lastFixElapsed;
+    private final FixWindow fixes = new FixWindow();
     private boolean listeningForSteps;
     private static volatile boolean running;
     private static volatile long lastUploadAt;
     private final Runnable retryProviders = this::subscribe;
+
+    private static volatile boolean uploadDelayed;
+    static boolean uploadDelayed() { return uploadDelayed; }
 
     static boolean running() { return running; }
     static long lastUploadAt() { return lastUploadAt; }
@@ -46,11 +49,13 @@ public final class LocationSharing extends Service implements LocationListener {
     private final Runnable providerWatchdog = this::checkProviders;
     private long lastProviderFix;
     private long lastAccurateGps;
+    private long requestedInterval;
+
+    private void adjustSampling() {
+        if (requestedInterval != cadence.providerInterval(SystemClock.elapsedRealtime())) subscribe();
+    }
     private LocationManager locations;
     private volatile String shareKey;
-    private long lastAccepted;
-    private boolean lastAcceptedWasUsable;
-    private long sharingStarted;
     private boolean uploading;
     private long lastUsageReport;
     private long lastAppUsageReport;
@@ -73,6 +78,7 @@ public final class LocationSharing extends Service implements LocationListener {
         @Override public void onSensorChanged(android.hardware.SensorEvent event) {
             if (shareKey == null) return;
             cadence.step(SystemClock.elapsedRealtime());
+            adjustSampling();
         }
 
         @Override public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) {}
@@ -226,12 +232,10 @@ public final class LocationSharing extends Service implements LocationListener {
         sharingAccount = Api.get(this).accountKey();
         if (pending == null) pending = new PendingPositions(this);
         pending.prepare(sharingAccount, key);
-        lastAccepted = 0;
-        lastAcceptedWasUsable = false;
-        sharingStarted = SystemClock.elapsedRealtime();
+        fixes.reset(SystemClock.elapsedRealtime());
         lastAccurateGps = 0;
         lastProviderFix = SystemClock.elapsedRealtime();
-        lastFixElapsed = 0;
+        uploadDelayed = false;
         cadence.reset();
         lastUploadAt = 0;
         try {
@@ -268,12 +272,13 @@ public final class LocationSharing extends Service implements LocationListener {
         boolean coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
         String[] providers = fine ? new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}
                 : coarse ? new String[]{LocationManager.NETWORK_PROVIDER} : new String[0];
+        requestedInterval = cadence.providerInterval(SystemClock.elapsedRealtime());
         boolean registered = false;
         Location best = null;
         for (String provider : providers) {
             try {
                 if (!locations.isProviderEnabled(provider)) continue;
-                long interval = LocationCadence.PROVIDER_INTERVAL;
+                long interval = requestedInterval;
                 locations.requestLocationUpdates(provider, interval, 0, this);
                 registered = true;
                 Location fix = locations.getLastKnownLocation(provider);
@@ -298,37 +303,33 @@ public final class LocationSharing extends Service implements LocationListener {
 
     @Override
     public void onLocationChanged(Location location) {
-        acceptFix(location, 60_000);
+        acceptFix(location);
     }
 
     @Override
     public void onLocationChanged(java.util.List<Location> batch) {
         // During screen-off delivery several minutes of real fixes can arrive together.
-        for (Location fix : batch) acceptFix(fix, 86_400_000);
+        for (Location fix : batch) acceptFix(fix);
     }
 
-    private void acceptFix(Location location, long maxAge) {
+    private void acceptFix(Location location) {
         if (shareKey == null) return;
         long now = SystemClock.elapsedRealtime();
         long fixAt = location.getElapsedRealtimeNanos() / 1_000_000;
-        long age = now - fixAt;
-        if (age < 0 || age > maxAge || (lastFixElapsed != 0 && fixAt <= lastFixElapsed)
-                || !location.hasAccuracy() || location.getAccuracy() > 10_000) return;
-        if (maxAge > 60_000 && fixAt < sharingStarted) return;
-        lastProviderFix = now;
-        if (LocationManager.GPS_PROVIDER.equals(location.getProvider()) && location.getAccuracy() <= 60) {
-            lastAccurateGps = fixAt;
-        } else if (lastAccurateGps > 0 && fixAt - lastAccurateGps < 45_000 && location.getAccuracy() > 60) {
-            return;
+        float accuracy = location.getAccuracy();
+        if (!fixes.valid(fixAt, now) || !location.hasAccuracy() || !Float.isFinite(accuracy)
+                || accuracy < 0 || accuracy > 10_000) return;
+        if (!fixes.delayed(fixAt)) {
+            lastProviderFix = fixAt;
+            if (LocationManager.GPS_PROVIDER.equals(location.getProvider()) && accuracy <= 60) {
+                lastAccurateGps = fixAt;
+            } else if (lastAccurateGps > 0 && fixAt - lastAccurateGps < 45_000 && accuracy > 60) {
+                return;
+            }
+            cadence.fix(location, fixAt);
+            adjustSampling();
         }
-        lastFixElapsed = fixAt;
-        cadence.fix(location, fixAt);
-        boolean usable = location.getAccuracy() <= 100;
-        // A coarse network sample must not consume the slot for a subsequent usable GPS fix.
-        if (lastAccepted != 0 && (lastAcceptedWasUsable || !usable)
-                && fixAt - lastAccepted < cadence.interval(fixAt)) return;
-        lastAcceptedWasUsable = usable;
-        lastAccepted = fixAt;
+        if (!fixes.accept(fixAt, now, accuracy <= 100, cadence.interval(fixAt))) return;
         BatteryManager battery = getSystemService(BatteryManager.class);
         int level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
         JSONObject sample = Api.json("id", UUID.randomUUID().toString(), "shareKey", shareKey,
@@ -385,6 +386,7 @@ public final class LocationSharing extends Service implements LocationListener {
                     stopSelf();
                     return;
                 }
+                uploadDelayed = status != 204 && status != 400;
                 if (status == 204) lastUploadAt = System.currentTimeMillis();
                 if (status == 204 || status == 400) {
                     pending.remove(sample);
@@ -463,6 +465,7 @@ public final class LocationSharing extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         running = false;
+        uploadDelayed = false;
         lastUploadAt = 0;
         shareKey = null;
         if (pending != null) pending.close();

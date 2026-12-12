@@ -243,8 +243,18 @@ final class Api {
     }
 
     synchronized JSONArray route(boolean partner, long from, long to) throws Exception {
-        return new JSONArray(send("GET", "/positions?partner=" + partner + "&from=" + from + "&to=" + to,
-                null, null, null));
+        // Existing servers return only the newest 7,500 records per query.
+        // Use half-open windows, including on 23/25-hour local days.
+        JSONArray all = new JSONArray();
+        long end = Math.min(to, System.currentTimeMillis() + 120_000L);
+        for (long start = from; start < end;) {
+            long until = Math.min(end, start + 6 * 3_600_000L);
+            JSONArray page = new JSONArray(send("GET", "/positions?partner=" + partner
+                    + "&from=" + start + "&to=" + until, null, null, null));
+            for (int i = 0; i < page.length(); i++) all.put(page.getJSONObject(i));
+            start = until;
+        }
+        return all;
     }
 
     synchronized JSONObject mutate(String method, String path, JSONObject payload) throws Exception {

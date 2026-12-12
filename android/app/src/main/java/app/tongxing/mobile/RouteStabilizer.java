@@ -22,6 +22,10 @@ final class RouteStabilizer {
             if (at <= lastTime) continue;
             if (anchor == null || at - lastTime > RouteTimeline.MAX_MOVING_GAP) {
                 anchor = fix;
+            } else if (fix.optDouble("accuracy") <= 20 && anchor.optDouble("accuracy") > 50
+                    && !outside(anchor, fix, distance)) {
+                // Let a good GPS fix replace an imprecise network anchor.
+                anchor = fix;
             } else if (outside(anchor, fix, distance)) {
                 double meters = distance[0];
                 double seconds = (at - lastTime) / 1000.0;
@@ -37,6 +41,7 @@ final class RouteStabilizer {
     }
 
     private static boolean confirms(JSONArray raw, int index, JSONObject anchor, JSONObject candidate, float[] distance) {
+        double step = distance[0];
         long at = candidate.optLong("recordedAt");
         for (int i = index + 1; i < raw.length(); i++) {
             JSONObject next = raw.optJSONObject(i);
@@ -48,6 +53,8 @@ final class RouteStabilizer {
             double anchorToNext = distance[0];
             measure(candidate, next, distance);
             // A point across the anchor, or an implausibly fast jump, does not confirm this excursion.
+            // A large jump after small indoor drift cannot confirm that drift.
+            if (step < 35 && distance[0] > 8 * step) return false;
             return distance[0] <= anchorToNext
                     && distance[0] / (elapsed / 1000.0) <= MAX_SPEED_METERS_PER_SECOND;
         }
@@ -63,8 +70,7 @@ final class RouteStabilizer {
 
     private static boolean outside(JSONObject first, JSONObject second, float[] distance) {
         measure(first, second, distance);
-        double uncertainty = first.optDouble("accuracy") + second.optDouble("accuracy");
-        return distance[0] > Math.max(RouteTimeline.AREA_RADIUS_METERS, uncertainty);
+        return distance[0] > RouteTimeline.margin(first, second);
     }
 
     private static void measure(JSONObject a, JSONObject b, float[] distance) {

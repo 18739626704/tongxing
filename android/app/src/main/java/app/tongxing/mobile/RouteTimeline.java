@@ -17,7 +17,12 @@ final class RouteTimeline {
     }
 
     record Summary(List<Part> activities, List<Part> missing, long moving, long stopped, long uncovered) {}
-    static final double AREA_RADIUS_METERS = 90;
+    static final double AREA_RADIUS_METERS = 35;
+
+    static double margin(JSONObject a, JSONObject b) {
+        double uncertainty = Math.hypot(a.optDouble("accuracy"), b.optDouble("accuracy"));
+        return Math.max(10, uncertainty * 1.15);
+    }
     static final long MAX_MOVING_GAP = 180_000;
     // Historical tracks were collected at intervals of up to 150 seconds when stationary.
     private static final long MAX_QUIET_GAP = 210_000;
@@ -48,7 +53,7 @@ final class RouteTimeline {
                 if (anchor == null || anchor.optDouble("accuracy", 999) > 100) anchor = first;
                 Location.distanceBetween(anchor.optDouble("latitude"), anchor.optDouble("longitude"),
                         second.optDouble("latitude"), second.optDouble("longitude"), distance);
-                double margin = Math.max(AREA_RADIUS_METERS, anchor.optDouble("accuracy") + second.optDouble("accuracy"));
+                double margin = margin(anchor, second);
                 if (distance[0] > margin) {
                     Location.distanceBetween(first.optDouble("latitude"), first.optDouble("longitude"),
                             second.optDouble("latitude"), second.optDouble("longitude"), distance);
@@ -62,9 +67,16 @@ final class RouteTimeline {
             append(parts, new Part(kind, from, to, meters, i - 1, i));
         }
         List<Part> merged = new ArrayList<>();
-        for (Part part : parts) {
-            append(merged, part.kind() == Kind.STOPPED && part.duration() < 300_000
-                    ? new Part(Kind.UNCERTAIN, part.from(), part.to(), 0, part.first(), part.last()) : part);
+        for (int i = 0; i < parts.size(); i++) {
+            Part part = parts.get(i);
+            if (part.kind() == Kind.STOPPED && part.duration() < 300_000) {
+                // Brief pauses inside a sampled trip (crossings, slow turns) add no distance.
+                boolean insideTrip = i > 0 && i + 1 < parts.size() && part.duration() <= 45_000
+                        && parts.get(i - 1).kind() == Kind.MOVING && parts.get(i + 1).kind() == Kind.MOVING;
+                part = new Part(insideTrip ? Kind.MOVING : Kind.UNCERTAIN,
+                        part.from(), part.to(), 0, part.first(), part.last());
+            }
+            append(merged, part);
         }
         return merged;
     }

@@ -668,8 +668,14 @@ async function loadRoute() {
     clearRoute('正在读取足迹…');
     const version = routeVersion;
     try {
-        const route = await request('/api/accounts/' + selected + '/positions?' + new URLSearchParams({from, to}));
-        if (version !== routeVersion) return;
+        const route = [];
+        const account = selected;
+        for (let start = from; start < to; start += 6 * 3_600_000) {
+            const range = new URLSearchParams({from: start, to: Math.min(start + 6 * 3_600_000, to)});
+            const batch = await request('/api/accounts/' + account + '/positions?' + range);
+            if (version !== routeVersion || account !== selected) return;
+            route.push(...batch);
+        }
         points = route;
         loadedRouteDate = value;
         byId('route-status').textContent = points.length ? '' : '该日期暂无足迹。';

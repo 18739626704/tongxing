@@ -2,7 +2,6 @@
 
 const adminRouteTimeline = (() => {
     // Keep the same thresholds as Android RouteStabilizer and RouteTimeline.
-    const radius = 90;
     const movingGap = 180_000;
     const quietGap = 210_000;
     const minimumStay = 300_000;
@@ -18,7 +17,7 @@ const adminRouteTimeline = (() => {
     }
 
     function outside(a, b) {
-        return distance(a, b) > Math.max(radius, a.accuracy + b.accuracy);
+        return distance(a, b) > Math.max(10, 1.15 * Math.hypot(a.accuracy, b.accuracy));
     }
 
     function stabilize(raw) {
@@ -32,13 +31,16 @@ const adminRouteTimeline = (() => {
             if (at <= last) continue;
             if (!anchor || at - last > movingGap) {
                 anchor = fix;
+            } else if (fix.accuracy <= 20 && anchor.accuracy > 50 && !outside(anchor, fix)) {
+                anchor = fix;
             } else if (outside(anchor, fix) && distance(anchor, fix) <= speedLimit * (at - last) / 1000) {
                 let nextIndex = index + 1;
                 while (nextIndex < observed.length && observed[nextIndex].recordedAt <= at) nextIndex++;
                 const next = observed[nextIndex];
                 if (next && next.recordedAt - at <= movingGap && outside(anchor, next)) {
                     const step = distance(fix, next);
-                    if (step <= distance(anchor, next) && step <= speedLimit * (next.recordedAt - at) / 1000) {
+                    const approach = distance(anchor, fix);
+                    if ((approach >= 35 || step <= 8 * approach) && step <= distance(anchor, next) && step <= speedLimit * (next.recordedAt - at) / 1000) {
                         anchor = fix;
                     }
                 }
@@ -81,9 +83,14 @@ const adminRouteTimeline = (() => {
             append(parts, {kind, first: index - 1, last: index, from: first.recordedAt, to: second.recordedAt, meters});
         }
         const classified = [];
-        for (const part of parts) {
-            append(classified, {...part, kind: part.kind === 'stopped' && part.to - part.from < minimumStay
-                ? 'uncertain' : part.kind});
+        for (const [index, part] of parts.entries()) {
+            let kind = part.kind;
+            if (kind === 'stopped' && part.to - part.from < minimumStay) {
+                const insideTrip = part.to - part.from <= 45_000 && parts[index - 1]?.kind === 'moving'
+                    && parts[index + 1]?.kind === 'moving';
+                kind = insideTrip ? 'moving' : 'uncertain';
+            }
+            append(classified, {...part, kind});
         }
         return {fixes, parts: classified};
     }
