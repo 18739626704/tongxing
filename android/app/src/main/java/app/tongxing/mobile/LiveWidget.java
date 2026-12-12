@@ -32,11 +32,13 @@ public final class LiveWidget extends AppWidgetProvider {
             JSONObject mine = self == null ? null : self.optJSONObject("lastLocation");
             long updated = point.optLong("recordedAt");
             long now = System.currentTimeMillis();
-            if (mine != null && now - updated <= 120_000 && now - mine.optLong("recordedAt") <= 120_000) {
+            if (mine != null && DeviceStatus.fresh(point, now) && DeviceStatus.fresh(mine, now)
+                    && point.optDouble("accuracy", 999) <= 100 && mine.optDouble("accuracy", 999) <= 100) {
                 float[] meters = new float[1];
                 Location.distanceBetween(mine.optDouble("latitude"), mine.optDouble("longitude"),
                         point.optDouble("latitude"), point.optDouble("longitude"), meters);
-                status += meters[0] < 1000 ? " · " + Math.round(meters[0]) + " 米"
+                status += meters[0] <= mine.optDouble("accuracy") + point.optDouble("accuracy") ? " · 位置接近"
+                        : meters[0] < 1000 ? " · 约 " + Math.round(meters[0]) + " 米"
                         : String.format(Locale.CHINA, " · %.1f 公里", meters[0] / 1000);
             }
             time = "位置更新于 " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)

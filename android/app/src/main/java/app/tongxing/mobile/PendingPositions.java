@@ -28,14 +28,14 @@ final class PendingPositions extends SQLiteOpenHelper {
                 new String[]{account, generation, Long.toString(System.currentTimeMillis() - MAX_AGE)});
     }
 
-    void add(String account, String generation, JSONObject point) {
+    boolean add(String account, String generation, JSONObject point) {
         ContentValues row = new ContentValues();
         row.put("id", point.optString("id"));
         row.put("account", account);
         row.put("generation", generation);
         row.put("captured", point.optLong("recordedAt"));
         row.put("payload", point.toString());
-        getWritableDatabase().insert("position_queue", null, row);
+        return getWritableDatabase().insert("position_queue", null, row) != -1;
     }
 
     int size(String account, String generation) {
@@ -49,7 +49,8 @@ final class PendingPositions extends SQLiteOpenHelper {
 
     JSONObject next(String account, String generation, boolean newest) {
         SQLiteDatabase db = getWritableDatabase();
-        db.delete("position_queue", "captured < ?", new String[]{Long.toString(System.currentTimeMillis() - MAX_AGE)});
+        db.delete("position_queue", "account = ? AND generation = ? AND captured < ?",
+                new String[]{account, generation, Long.toString(System.currentTimeMillis() - MAX_AGE)});
         String id;
         try (var cursor = db.query("position_queue", new String[]{"id", "payload"}, "account = ? AND generation = ?",
                 new String[]{account, generation}, null, null, newest ? "captured DESC, rowid DESC" : "captured ASC, rowid ASC", "1")) {
