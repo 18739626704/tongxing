@@ -4,6 +4,12 @@
 
 [下载最新标准 APK](../../releases/latest) · [历史发布](../../releases) · [部署教程](docs/deploy.md) · [开发与构建](docs/development.md) · [隐私与数据](docs/privacy.md) · [第三方组件](docs/third-party.md)
 
+## 0.8.0 运动体验版
+
+[下载安装包与校验文件](https://github.com/18739626704/tongxing/releases/tag/v0.8.0-preview) · [安装与使用指南](docs/preview.md)
+
+选择「同行运动 · 直连」免填服务器，或使用「同行运动」连接自建服务器。体验版可与旧版共存。请先暂停旧版共享，避免同一账号多端重复上报。新增运动记录、锁屏定位检查、弱网补传优化和路段回放。下方 latest 链接仍指向稳定版本。
+
 ## 下载与使用
 
 在 [GitHub Releases](../../releases/latest) 的 Assets 中选择对应的 APK。

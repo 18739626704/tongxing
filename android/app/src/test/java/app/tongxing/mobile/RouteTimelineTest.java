@@ -152,6 +152,22 @@ public class RouteTimelineTest {
         assertEquals(15_000, cadence.providerInterval(122_000));
     }
 
+    @Test public void speedWithoutUncertaintyAndShortWalkBothWakeSampling() {
+        var cadence = new LocationCadence();
+        var start = new android.location.Location("gps");
+        start.setAccuracy(6);
+        start.setSpeed(2);
+        cadence.fix(start, 1_000);
+        assertEquals(5_000, cadence.providerInterval(1_001));
+        cadence.reset();
+        start.removeSpeed();
+        cadence.fix(start, 5_000);
+        var next = new android.location.Location(start);
+        next.setLatitude(.00011);
+        cadence.fix(next, 20_000);
+        assertEquals(5_000, cadence.providerInterval(20_001));
+    }
+
     private static org.json.JSONObject point(long timestamp, double latitude, double accuracy) {
         return Api.json("recordedAt", timestamp, "latitude", latitude, "longitude", 113.65, "accuracy", accuracy);
     }

@@ -19,13 +19,15 @@ final class LocationCadence {
     void fix(Location point, long now) {
         if (point.getAccuracy() > 60) return;
         if (anchor == null) anchor = point;
-        boolean speed = point.hasSpeed() && point.hasSpeedAccuracy()
-                && point.getSpeed() - point.getSpeedAccuracyMetersPerSecond() >= 0.6;
+        // Several devices return GPS speed without a speed-accuracy estimate.
+        boolean speed = point.hasSpeed() && (point.hasSpeedAccuracy()
+                ? point.getSpeed() - point.getSpeedAccuracyMetersPerSecond() >= 0.6
+                : point.getAccuracy() <= 20 && point.getSpeed() >= 1.2f);
         double displacement = anchor.distanceTo(point);
-        if (speed || displacement >= Math.max(18, (anchor.getAccuracy() + point.getAccuracy()) * 0.65)) {
+        if (speed || displacement >= Math.max(9, Math.hypot(anchor.getAccuracy(), point.getAccuracy()) * 0.95)) {
             anchor = point;
             step(now);
-        } else if (displacement < 10 && point.getAccuracy() < anchor.getAccuracy()) {
+        } else if (point.getAccuracy() * 2 < anchor.getAccuracy()) {
             anchor = point;
         }
     }

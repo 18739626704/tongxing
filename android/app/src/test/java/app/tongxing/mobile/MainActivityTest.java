@@ -373,6 +373,11 @@ public class MainActivityTest {
                 shadowOf(manager).setProviderEnabled(LocationManager.GPS_PROVIDER, true);
                 service.onStartCommand(new Intent().putExtra(LocationSharing.KEY, key), 0, 1);
                 assertTrue(LocationSharing.running());
+                service.onStartCommand(new Intent(LocationSharing.SPORT), 0, 2);
+                assertTrue(LocationSharing.sport());
+                assertTrue(LocationSharing.diagnostics().contains("请求间隔 2 秒"));
+                service.onStartCommand(new Intent(LocationSharing.AUTO), 0, 3);
+                assertFalse(LocationSharing.sport());
                 assertNotNull(shadowOf(service).getLastForegroundNotification());
                 await(checkedFeed::get);
                 incomingMessage.set(true);
@@ -499,7 +504,7 @@ public class MainActivityTest {
             try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
                 MainActivity activity = controller.get();
                 View root = activity.findViewById(android.R.id.content);
-                await(() -> text(root, "位置权限未就绪，点右上角「权限」") != null);
+                await(() -> text(root, "位置权限未就绪 · 点击检查") != null);
                 assertNull(startBody.get());
                 shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION);
                 activity.onRequestPermissionsResult(11, new String[]{Manifest.permission.ACCESS_FINE_LOCATION},
