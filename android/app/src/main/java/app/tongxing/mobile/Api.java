@@ -243,16 +243,23 @@ final class Api {
     }
 
     synchronized JSONArray route(boolean partner, long from, long to) throws Exception {
-        // Existing servers return only the newest 7,500 records per query.
-        // Use half-open windows, including on 23/25-hour local days.
-        JSONArray all = new JSONArray();
-        long end = Math.min(to, System.currentTimeMillis() + 120_000L);
-        for (long start = from; start < end;) {
-            long until = Math.min(end, start + 6 * 3_600_000L);
+        // Existing servers return the newest 7,500 points in ascending order.
+        // Most days fit in one request. Only fetch older windows when the cap is reached.
+        var pages = new java.util.ArrayDeque<JSONArray>();
+        long end = to;
+        while (end > from) {
             JSONArray page = new JSONArray(send("GET", "/positions?partner=" + partner
-                    + "&from=" + start + "&to=" + until, null, null, null));
+                    + "&from=" + from + "&to=" + end, null, null, null));
+            pages.addFirst(page);
+            if (page.length() < 7_500) break;
+            long oldest = page.getJSONObject(0).getLong("recordedAt");
+            if (oldest >= end) throw new IOException("足迹时间范围异常，请刷新重试");
+            end = oldest;
+        }
+        if (pages.size() == 1) return pages.getFirst();
+        JSONArray all = new JSONArray();
+        for (JSONArray page : pages) {
             for (int i = 0; i < page.length(); i++) all.put(page.getJSONObject(i));
-            start = until;
         }
         return all;
     }

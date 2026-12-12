@@ -66,6 +66,29 @@ public class MainActivityTest {
         }
     }
 
+    @Test public void denseDayLoadsEarlierSamplesWithoutRepeatingTheBoundary() throws Exception {
+        var api = Api.get(RuntimeEnvironment.getApplication());
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(reply(200, "{\"header\":\"X-CSRF-TOKEN\",\"token\":\"test-csrf\"}"));
+            server.enqueue(reply(204, "").setHeader("Set-Cookie", "JSESSIONID=test; Path=/; HttpOnly"));
+            var latest = new org.json.JSONArray();
+            for (int i = 2; i <= 7501; i++) latest.put(Api.json("recordedAt", i * 5000L));
+            server.enqueue(reply(200, latest.toString()));
+            server.enqueue(reply(200, "[{\"recordedAt\":5000}]"));
+            server.start();
+            api.authenticate("http://127.0.0.1:" + server.getPort(), "route", "TestPassword123", false);
+            var route = api.route(false, 0, 86_400_000);
+            assertEquals(7501, route.length());
+            assertEquals(5000, route.getJSONObject(0).getLong("recordedAt"));
+            assertEquals(10000, route.getJSONObject(1).getLong("recordedAt"));
+            assertEquals(4, server.getRequestCount());
+            for (int i = 0; i < 3; i++) server.takeRequest();
+            assertEquals("10000", server.takeRequest().getRequestUrl().queryParameter("to"));
+        } finally {
+            api.clearSession();
+        }
+    }
+
     @Test
     public void offlineLogoutClearsTheSessionWithoutWaitingForARequest() throws Exception {
         var api = Api.get(RuntimeEnvironment.getApplication());

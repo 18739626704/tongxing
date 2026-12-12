@@ -1875,6 +1875,9 @@ public final class MainActivity extends ComponentActivity {
             hint.setText("正在自动连接位置共享");
         } else if (LocationSharing.uploadDelayed()) {
             hint.setText("本机定位待上传 · 正在自动重试");
+        } else if (LocationSharing.waitingForSignal()) {
+            hint.setText("本机已超过 2 分钟没有精度在 100 米内的定位 · 查看权限");
+            hint.setOnClickListener(view -> showPermissions());
         } else if (LocationSharing.lastUploadAt() == 0) {
             hint.setText("同步服务运行中，正在等待首次定位上报");
         } else if (!partner.optBoolean("sharing")) {

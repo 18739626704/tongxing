@@ -35,6 +35,12 @@ public final class LocationSharing extends Service implements LocationListener {
     private final Runnable retryProviders = this::subscribe;
 
     private static volatile boolean uploadDelayed;
+    private static volatile long latestUsable;
+    private static volatile long startedAt;
+
+    static boolean waitingForSignal() {
+        return running && SystemClock.elapsedRealtime() - Math.max(startedAt, latestUsable) > 120_000;
+    }
     static boolean uploadDelayed() { return uploadDelayed; }
 
     static boolean running() { return running; }
@@ -232,7 +238,9 @@ public final class LocationSharing extends Service implements LocationListener {
         sharingAccount = Api.get(this).accountKey();
         if (pending == null) pending = new PendingPositions(this);
         pending.prepare(sharingAccount, key);
-        fixes.reset(SystemClock.elapsedRealtime());
+        startedAt = SystemClock.elapsedRealtime();
+        latestUsable = 0;
+        fixes.reset(startedAt);
         lastAccurateGps = 0;
         lastProviderFix = SystemClock.elapsedRealtime();
         uploadDelayed = false;
@@ -319,6 +327,7 @@ public final class LocationSharing extends Service implements LocationListener {
         float accuracy = location.getAccuracy();
         if (!fixes.valid(fixAt, now) || !location.hasAccuracy() || !Float.isFinite(accuracy)
                 || accuracy < 0 || accuracy > 10_000) return;
+        if (accuracy <= 100) latestUsable = Math.max(latestUsable, fixAt);
         if (!fixes.delayed(fixAt)) {
             lastProviderFix = fixAt;
             if (LocationManager.GPS_PROVIDER.equals(location.getProvider()) && accuracy <= 60) {
