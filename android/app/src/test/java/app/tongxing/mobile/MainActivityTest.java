@@ -373,6 +373,11 @@ public class MainActivityTest {
                 shadowOf(manager).setProviderEnabled(LocationManager.GPS_PROVIDER, true);
                 service.onStartCommand(new Intent().putExtra(LocationSharing.KEY, key), 0, 1);
                 assertTrue(LocationSharing.running());
+                service.onStartCommand(new Intent(LocationSharing.SPORT), 0, 2);
+                assertTrue(LocationSharing.sport());
+                assertTrue(LocationSharing.diagnostics().contains("请求间隔 2 秒"));
+                service.onStartCommand(new Intent(LocationSharing.AUTO), 0, 3);
+                assertFalse(LocationSharing.sport());
                 assertNotNull(shadowOf(service).getLastForegroundNotification());
                 await(checkedFeed::get);
                 incomingMessage.set(true);

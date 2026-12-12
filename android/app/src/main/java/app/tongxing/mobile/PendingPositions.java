@@ -38,12 +38,21 @@ final class PendingPositions extends SQLiteOpenHelper {
         getWritableDatabase().insert("position_queue", null, row);
     }
 
+    int size(String account, String generation) {
+        return (int) android.database.DatabaseUtils.queryNumEntries(getReadableDatabase(), "position_queue",
+                "account = ? AND generation = ?", new String[]{account, generation});
+    }
+
     JSONObject next(String account, String generation) {
+        return next(account, generation, false);
+    }
+
+    JSONObject next(String account, String generation, boolean newest) {
         SQLiteDatabase db = getWritableDatabase();
         db.delete("position_queue", "captured < ?", new String[]{Long.toString(System.currentTimeMillis() - MAX_AGE)});
         String id;
         try (var cursor = db.query("position_queue", new String[]{"id", "payload"}, "account = ? AND generation = ?",
-                new String[]{account, generation}, null, null, "captured ASC, rowid ASC", "1")) {
+                new String[]{account, generation}, null, null, newest ? "captured DESC, rowid DESC" : "captured ASC, rowid ASC", "1")) {
             if (!cursor.moveToFirst()) return null;
             id = cursor.getString(0);
             try {

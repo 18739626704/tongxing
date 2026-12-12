@@ -31,14 +31,15 @@ final class FixWindow {
     boolean accept(long at, long now, boolean usable, long interval) {
         if (!valid(at, now)) return false;
         usableTimes.headSet(now - MAX_AGE).clear();
+        long spacing = Math.min(interval, MOVING_INTERVAL);
         if (delayed(at)) {
             // A network callback can overtake a whole GPS batch. Fill holes without
             // rewinding the live cadence or replaying overlapping provider batches.
             if (!usable) return false;
             Long before = usableTimes.floor(at);
             Long after = usableTimes.ceiling(at);
-            if ((before != null && at - before < MOVING_INTERVAL)
-                    || (after != null && after - at < MOVING_INTERVAL)) return false;
+            if ((before != null && at - before < spacing)
+                    || (after != null && after - at < spacing)) return false;
         } else {
             newest = at;
             if (lastAccepted >= 0 && (lastUsable || !usable) && at - lastAccepted < interval) return false;

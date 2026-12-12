@@ -65,3 +65,9 @@ cd android
 
 ## 发布版本
 同步更新根目录 `pom.xml` 的服务端版本，以及 `android/app/build.gradle` 的 `versionName` 和 `versionCode`。主分支构建通过后，在 GitHub Releases 对应版本上传标准 APK 和 `SHA256SUMS`。签名 APK 和校验文件统一放在 Release 附件中。签名密钥始终保留在发布者自己的环境。
+
+### 0.8.0 共存体验版
+
+在 android 目录运行 `./gradlew -PtongxingPreview=true assembleRelease`，直连构建另加 `-PtongxingHosted=true`。两个包名分别为 `app.tongxing.mobile.preview080` 和 `app.tongxing.mobile.hosted.preview080`。包名、签名指纹与高德 Key 要分别核对。发行说明见 [preview.md](preview.md)。
+
+本次在主分支通过验证的提交上创建 `publish/0.8.0` 分支触发独立预发布流程。流水线临时产生签名，只适用于本次共存体验，私钥不归档，无法用于后续覆盖安装。正式发布须使用长期妥善保管的密钥。预发布不会替换稳定版，也不会更新服务器。

@@ -387,6 +387,14 @@ class SharingIntegrationTest {
         assertThat(bob.overview().at("/partner/device/network").asText()).isEqualTo("WIFI");
         assertThat(bob.overview().at("/partner/device/unlockedAt").asLong()).isEqualTo(now - 1000);
         assertThat(bob.feed().path("events").findValuesAsText("text")).doesNotContain("VPN");
+        for (int i = 1; i <= 8; i++) {
+            position.put("id", UUID.randomUUID().toString());
+            position.put("recordedAt", now + i * 5000L);
+            position.put("latitude", 34.76 + i * .00015);
+            position.put("accuracy", 6);
+            alice.mutate("POST", "/positions", position, 204);
+        }
+        assertThat(bob.overview().at("/partner/device/motion").asText()).isEqualTo("MOVING");
         alice.mutate("PUT", "/device-status-sharing", Map.of("enabled", false), 204);
         assertThat(bob.overview().at("/partner/device").isNull()).isTrue();
 

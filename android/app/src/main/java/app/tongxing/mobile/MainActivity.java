@@ -380,9 +380,36 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
+    private Button sportButton;
+
+    private void toggleSport() {
+        if (!LocationSharing.running() || !allowed(Manifest.permission.ACCESS_FINE_LOCATION)
+                || !systemLocationEnabled() || api.sharingNeedsReview() || api.pausePending()) {
+            showPermissions();
+            return;
+        }
+        boolean active = LocationSharing.sport();
+        new AlertDialog.Builder(this).setTitle(active ? "结束运动记录？" : "开始运动记录？")
+                .setMessage(active ? "恢复自动调频，已记录的足迹会保留。位置共享将继续。"
+                        : "适合步行、跑步或骑行。即使短暂停下，也会每 2 秒请求定位，最长 2 小时。"
+                        + "这会增加耗电，位置仍与伴侣共享。建议在室外等定位稳定后再出发。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton(active ? "恢复自动" : "开始记录", (d, w) -> {
+                    if (!LocationSharing.running() || api.pausePending() || api.sharingNeedsReview()) return;
+                    startService(new Intent(this, LocationSharing.class)
+                            .setAction(active ? LocationSharing.AUTO : LocationSharing.SPORT));
+                    main.postDelayed(this::updatePermissionChip, 400);
+                }).show();
+    }
+
     private void locationScreen() {
         LinearLayout toolbar = row(content);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        Button sport = button(toolbar, LocationSharing.sport() ? "结束运动" : "运动记录", true, this::toggleSport);
+        sport.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(46)));
+        fitButton(sport, 14);
+        sport.setPadding(dp(16), 0, dp(16), 0);
+        sportButton = sport;
         toolbar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         permissionsChip = button(toolbar, "权限", false, this::showPermissions);
         permissionsChip.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(46)));
@@ -566,6 +593,12 @@ public final class MainActivity extends ComponentActivity {
         refreshRoute.setContentDescription("刷新足迹");
         timelineButton.setCompoundDrawables(icon(7, ACCENT), null, null, null);
         timelineButton.setCompoundDrawablePadding(dp(7));
+        if (!partnerRoute) {
+            var inspect = button(routeActions, "定位检查", false, this::showPermissions);
+            fitButton(inspect, 13);
+        }
+        fitButton(timelineButton, 14);
+        fitButton(refreshRoute, 14);
         timelineButton.setEnabled(false);
     }
 
@@ -794,9 +827,10 @@ public final class MainActivity extends ComponentActivity {
 
     private void updatePermissionChip() {
         if (permissionsChip != null) {
-            long missing = systemPermissions().stream().filter(row -> !row.allowed()).count();
-            permissionsChip.setVisibility(missing == 0 ? View.GONE : View.VISIBLE);
-            permissionsChip.setText("待设置 " + missing + " 项");
+            boolean ready = systemLocationEnabled() && allowed(Manifest.permission.ACCESS_FINE_LOCATION);
+            permissionsChip.setText(!ready ? "定位设置" : LocationSharing.waitingForSignal() ? "信号较弱"
+                    : LocationSharing.uploadDelayed() ? "等待上传" : "定位检查");
+            if (sportButton != null) sportButton.setText(LocationSharing.sport() ? "结束运动" : "运动记录");
         }
         if (permissionDialog != null && permissionDialog.isShowing()) renderPermissionCenter();
     }
@@ -829,12 +863,30 @@ public final class MainActivity extends ComponentActivity {
         var items = systemPermissions();
         label(permissionRows, pair.isEmpty() ? "绑定后会按系统权限自动向伴侣共享。"
                 : "已绑定。手机权限就绪后自动共享。", 15, INK);
-        PermissionRow next = items.stream().filter(row -> !row.allowed()).findFirst().orElse(null);
-        if (next != null) button(permissionRows, "继续开通 · " + next.label(), true, next.open());
-        label(permissionRows, "系统权限", 16, INK).setTypeface(null, Typeface.BOLD);
-        for (PermissionRow item : items) {
-            if (item.allowed()) label(permissionRows, item.label() + "  ·  已允许", 14, ACCENT);
-            else settingsAction(permissionRows, item.label() + "  ·  去设置", false, item.open());
+        var health = card(permissionRows);
+        health.setBackground(round(SOFT, 16));
+        label(health, "本机定位检查", 16, ACCENT).setTypeface(null, Typeface.BOLD);
+        label(health, LocationSharing.diagnostics(), 14, INK);
+        String tip = api.sharingNeedsReview() ? "共享已暂停，可在下方恢复。"
+                : pair.isEmpty() ? "请先在设置中绑定伴侣，再开始运动记录。"
+                : !systemLocationEnabled() || !allowed(Manifest.permission.ACCESS_FINE_LOCATION)
+                ? "先打开系统定位，并选择精确位置。"
+                : LocationSharing.uploadDelayed() ? "待传点会在网络恢复后补传，请检查网络和服务器。"
+                : LocationSharing.waitingForSignal() ? "尝试移至开阔处。锁屏后经常中断时，请检查后台与电池设置。"
+                : "有定位权限仍可能受遮挡影响。请求间隔不代表实际定位间隔。";
+        label(health, tip, 13, MUTED);
+        for (int group = 0; group < 3; group++) {
+            String heading = group == 0 ? "定位必需" : group == 1 ? "锁屏与恢复" : "其他功能 · 可选";
+            label(permissionRows, heading, 16, INK).setTypeface(null, Typeface.BOLD);
+            if (group == 1) label(permissionRows, "长时间锁屏可检查后台定位和电池限制。运动权限仅辅助判断起步。", 13, MUTED);
+            for (PermissionRow item : items) {
+                String name = item.label();
+                int section = name.equals("精确定位") || name.equals("系统定位服务") ? 0
+                        : name.startsWith("使用情况") || name.equals("通知") ? 2 : 1;
+                if (section != group) continue;
+                if (item.allowed()) label(permissionRows, name + "  ·  已允许", 14, ACCENT);
+                else settingsAction(permissionRows, name + "  ·  去设置", false, item.open());
+            }
         }
         if (!motionHardwareAvailable()) {
             label(permissionRows, "步数辅助定位 · 本机不支持计步，仍会按位置调频", 14, MUTED);
@@ -1869,7 +1921,7 @@ public final class MainActivity extends ComponentActivity {
         } else if (api.pausePending()) {
             hint.setText("正在同步暂停状态");
         } else if (!hasLocationPermission() || !systemLocationEnabled()) {
-            hint.setText("位置权限未就绪，点右上角「权限」");
+            hint.setText("位置权限未就绪 · 点击检查");
             hint.setOnClickListener(view -> showPermissions());
         } else if (!LocationSharing.running()) {
             hint.setText("正在自动连接位置共享");
@@ -1955,6 +2007,10 @@ public final class MainActivity extends ComponentActivity {
                 heading += part.meters() < 1_000 ? " · 约 " + Math.round(part.meters()) + " 米"
                         : String.format(Locale.CHINA, " · 约 %.1f 公里", part.meters() / 1000);
             }
+            if (!stopped && part.duration() >= 60_000) {
+                double speed = part.meters() * 3600 / part.duration();
+                heading += String.format(Locale.CHINA, " · %.1f km/h", speed);
+            }
             String detail = clockRange(clock, part) + "  ·  " + (part.observed() < part.duration() ? "有效停留 " : "")
                     + duration(part.observed() / 1000);
             TextView item = timelineRow(layout, heading, detail,
@@ -1997,6 +2053,10 @@ public final class MainActivity extends ComponentActivity {
                 : "出发 " + clockTime(part.from()) + " · " + placeName(first, "起点")
                 + "\n到达 " + clockTime(part.to()) + " · " + placeName(last, "终点")
                 + "\n移动时长 " + duration(part.observed() / 1000) + " · 约 " + Math.round(part.meters()) + " 米";
+        if (!stopped) {
+            double speed = part.meters() * 3600 / Math.max(1, part.observed());
+            details += String.format(Locale.CHINA, "\n平均速度 %.1f 公里/小时 · %d 个点", speed, part.last() - part.first() + 1);
+        }
         var dialog = new AlertDialog.Builder(this).setTitle(label).setMessage(details)
                 .setNegativeButton("关闭", null)
                 .setPositiveButton("地图高亮", (view, which) -> {
@@ -2007,7 +2067,9 @@ public final class MainActivity extends ComponentActivity {
                             "label", stopped ? label : "选中移动路段", "points", selected);
                     renderRouteSelection(stopped ? "已选停留区域" : "已选移动路段");
                 });
-        if (stopped && !currentPair().isEmpty()) {
+        if (!stopped) {
+            dialog.setNeutralButton("轨迹回放", (view, which) -> RouteReplay.show(this, fixes, part));
+        } else if (!currentPair().isEmpty()) {
             dialog.setNeutralButton("保存地点", (view, which) -> namePlace(first, this::showRouteTimeline));
         }
         dialog.show();

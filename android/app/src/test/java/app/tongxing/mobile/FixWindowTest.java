@@ -29,6 +29,14 @@ public class FixWindowTest {
         assertTrue(window.accept(160_000, 160_000, true, 60_000));
     }
 
+    @Test public void delayedSportPointsRemainDistinctAndDeduplicate() {
+        window.reset(1000);
+        assertTrue(window.accept(9000, 9000, true, 1750));
+        assertTrue(window.accept(7000, 9000, true, 1750));
+        assertTrue(window.accept(5000, 9000, true, 1750));
+        assertFalse(window.accept(5000, 9000, true, 1750));
+    }
+
     @Test public void rejectPreviousSessionFutureAndExpiredFixes() {
         assertTrue(window.accept(1_000, 1_000, true, 12_000));
         window.reset(2_000);

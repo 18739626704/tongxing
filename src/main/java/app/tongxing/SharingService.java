@@ -780,7 +780,14 @@ class SharingService {
         if (unlock == null || unlock < now - DAY || unlock > now + 120_000
                 || (self.deviceUnlockedAt != null && unlock < self.deviceUnlockedAt)) unlock = self.deviceUnlockedAt;
         String model = reading.deviceModel() == null || reading.deviceModel().isBlank() ? self.deviceModel : reading.deviceModel();
-        String candidate = motion(previous, sample);
+        // Dense GPS updates are closer than the uncertainty radius. Use a wider
+        // baseline for motion only; charging still compares adjacent readings.
+        PositionSample baseline = previous;
+        if (previous != null && sample.recordedAt - previous.recordedAt < 10_000) {
+            baseline = latestPoint(query(self).le("recorded_at", sample.recordedAt - 30_000)
+                    .ge("recorded_at", sample.recordedAt - 90_000).le("accuracy", 50), now);
+        }
+        String candidate = motion(baseline, sample);
         String settled = self.deviceMotion;
         boolean stale = self.deviceStatusAt != null && sample.recordedAt - self.deviceStatusAt > 180_000;
         if (stale) settled = null;

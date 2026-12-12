@@ -670,8 +670,8 @@ async function loadRoute() {
     try {
         const route = [];
         const account = selected;
-        for (let start = from; start < to; start += 6 * 3_600_000) {
-            const range = new URLSearchParams({from: start, to: Math.min(start + 6 * 3_600_000, to)});
+        for (let start = from; start < to; start += 3 * 3_600_000) {
+            const range = new URLSearchParams({from: start, to: Math.min(start + 3 * 3_600_000, to)});
             const batch = await request('/api/accounts/' + account + '/positions?' + range);
             if (version !== routeVersion || account !== selected) return;
             route.push(...batch);
