@@ -1,0 +1,56 @@
+name: Web preview
+on:
+  push:
+    branches: ['publish/web-0.11.0']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Verify server and bundle
+        run: |
+          set -eu
+          mvn --batch-mode verify
+          node --test src/test/js/*.cjs
+          for script in src/main/resources/static/{app,admin}/*.js; do node --check "$script"; done
+          mkdir dist
+          cp target/tongxing-server-0.11.0.jar dist/
+          cd dist
+          jar tf *.jar > ../contents.txt
+          for entry in app/index.html app/manifest.webmanifest app/sw.js app/app.js app/maps.js admin/index.html admin/vendor/leaflet.js; do
+            grep -Fx "BOOT-INF/classes/static/$entry" ../contents.txt
+          done
+          sha256sum *.jar > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-preview
+          path: dist/
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-preview
+          path: dist
+      - name: Publish verified server for the current main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create v0.11.0-preview --prerelease --target "$GITHUB_SHA" --title "同行 0.11.0 · 手机网页版与管理台" --notes-file docs/web.md dist/*.jar dist/SHA256SUMS

@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+        <meta name="theme-color" content="#f6f5fd" />
+        <title>同行 · 双人地图</title>
+        <link rel="icon" href="/app/brand.svg" />
+        <link rel="apple-touch-icon" href="/app/icon-192.png" />
+        <link rel="manifest" href="/app/manifest.webmanifest" />
+        <link rel="stylesheet" href="/admin/vendor/leaflet.css" />
+        <link rel="stylesheet" href="/app/app.css" />
+        <script defer src="/admin/vendor/leaflet.js"></script>
+        <script defer src="/admin/route-timeline.js"></script>
+        <script defer src="/app/maps.js"></script>
+        <script defer src="/app/app.js"></script>
+    </head>
+    <body>
+        <main>
+            <section id="auth" class="sheet">
+                <img class="logo" src="/app/brand.svg" alt="" width="72" height="72" />
+                <h1>同行</h1>
+                <p>两个人，一张地图</p>
+                <form id="login" hidden>
+                    <label
+                        >账号<input
+                            name="username"
+                            placeholder="请输入账号"
+                            autocapitalize="none"
+                            autocomplete="username"
+                            maxlength="32"
+                            required
+                    /></label>
+                    <label
+                        >密码<input
+                            type="password"
+                            name="password"
+                            placeholder="请输入密码"
+                            maxlength="64"
+                            autocomplete="current-password"
+                            required
+                    /></label>
+                    <label id="nickname" hidden
+                        >昵称<input name="displayName" placeholder="可选，最多 32 个字" maxlength="32"
+                    /></label>
+                    <div class="terms">
+                        <input id="agree" type="checkbox" required /><label for="agree">我已阅读并同意</label
+                        ><button type="button" data-action="terms">《用户协议与隐私说明》</button>
+                    </div>
+                    <button class="primary" id="enter">登录</button>
+                    <button type="button" id="toggle">没有账号？注册同行</button>
+                </form>
+                <p id="boot">正在连接…</p>
+            </section>
+            <section id="hub" hidden>
+                <header>
+                    <img width="34" height="34" src="/app/brand.svg" alt="" />
+                    <h1 id="title">双人地图</h1>
+                    <button data-action="refresh" id="sync">刷新</button>
+                </header>
+                <p id="offline" role="status" hidden>网络异常，当前显示上次读取的数据</p>
+                <div id="pages">
+                    <section id="home">
+                        <div id="map" hidden></div>
+                        <div class="maptools">
+                            <button data-action="fit">查看双方</button
+                            ><button data-action="sos" class="danger">SOS</button>
+                        </div>
+                        <div class="dock">
+                            <p id="tiles" hidden>底图加载不完整，可点头像后用高德查看</p>
+                            <div id="people"></div>
+                            <div id="actions" class="row"></div>
+                            <p id="gps" role="status"></p>
+                        </div>
+                    </section>
+                    <section id="route" class="sheet" hidden>
+                        <div class="row">
+                            <button data-action="self" aria-pressed="false">我的</button
+                            ><button data-action="partner" aria-pressed="false">对方</button>
+                        </div>
+                        <div class="row">
+                            <button data-action="prev">前一天</button
+                            ><input id="date" aria-label="足迹日期，北京时间" type="date" /><button
+                                data-action="next"
+                            >
+                                后一天
+                            </button>
+                        </div>
+                        <p id="quality" role="status"></p>
+                        <div id="track" hidden></div>
+                        <div id="playbar" class="row" hidden>
+                            <button data-action="play">回放</button
+                            ><input type="range" id="seek" aria-label="回放进度" min="0" value="0" /><time
+                                id="stamp"
+                            ></time>
+                        </div>
+                        <div id="timeline"></div>
+                    </section>
+                    <section id="activity" class="sheet" hidden>
+                        <div class="row">
+                            <button data-action="places">常用地点与到达提醒</button
+                            ><button data-action="remind">提醒休息</button>
+                        </div>
+                        <div id="events"></div>
+                    </section>
+                    <section id="chat" class="sheet" hidden>
+                        <div id="messages"></div>
+                        <div class="composer">
+                            <div class="row">
+                                <button data-action="arrive">我到了</button
+                                ><button data-action="leave">我出发了</button
+                                ><button data-action="sos" class="danger">SOS</button>
+                            </div>
+                            <form id="send" class="row">
+                                <input
+                                    name="text"
+                                    maxlength="500"
+                                    placeholder="给对方发消息…"
+                                    aria-label="消息"
+                                    required
+                                /><button class="primary">发送</button>
+                            </form>
+                        </div>
+                    </section>
+                    <section id="me" class="sheet" hidden>
+                        <div id="account"></div>
+                        <form id="profile" class="row">
+                            <input name="displayName" maxlength="32" aria-label="昵称" required /><button>
+                                修改昵称
+                            </button>
+                        </form>
+                        <div id="settings"></div>
+                        <details>
+                            <summary>修改密码</summary>
+                            <form id="password">
+                                <input
+                                    type="password"
+                                    name="currentPassword"
+                                    placeholder="当前密码"
+                                    autocomplete="current-password"
+                                    maxlength="64"
+                                    required
+                                /><input
+                                    type="password"
+                                    name="newPassword"
+                                    placeholder="新密码，10–64 个字符"
+                                    autocomplete="new-password"
+                                    minlength="10"
+                                    maxlength="64"
+                                    required
+                                /><button>确认修改并重新登录</button>
+                            </form>
+                        </details>
+                        <details>
+                            <summary>添加到手机桌面</summary>
+                            <p>
+                                苹果手机用 Safari 打开，点分享 →
+                                添加到主屏幕。安卓手机在浏览器菜单选择安装应用或添加到主屏幕。锁屏后网页会暂停定位。
+                            </p>
+                        </details>
+                        <button data-action="terms">用户协议与隐私说明</button>
+                        <button data-action="logout" class="danger">退出登录</button>
+                    </section>
+                </div>
+                <nav aria-label="主导航">
+                    <button data-page="home">
+                        <svg viewBox="0 0 24 24">
+                            <path d="M20 10q0 5-8 12Q4 15 4 10a8 8 0 1 1 16 0Z" />
+                            <circle cx="12" cy="10" r="3" /></svg
+                        >地图
+                    </button>
+                    <button data-page="route">
+                        <svg viewBox="0 0 24 24">
+                            <circle cx="5" cy="18" r="3" />
+                            <circle cx="19" cy="6" r="3" />
+                            <path d="M8 18h9a3 3 0 0 0 0-6H7a3 3 0 0 1 0-6h9" /></svg
+                        >足迹
+                    </button>
+                    <button data-page="activity">
+                        <svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5" /></svg>动态
+                    </button>
+                    <button data-page="chat">
+                        <svg viewBox="0 0 24 24">
+                            <path d="M4 20V7q0-4 4-4h9q4 0 4 4v7q0 4-4 4H8Z M9 9h7m-7 4h4" /></svg
+                        >消息
+                    </button>
+                    <button data-page="me">
+                        <svg viewBox="0 0 24 24">
+                            <circle cx="12" cy="7" r="4" />
+                            <path d="M4 21a8 7 0 0 1 16 0" /></svg
+                        >我的
+                    </button>
+                </nav>
+            </section>
+        </main>
+        <dialog id="modal">
+            <button id="close" aria-label="关闭">×</button>
+            <div id="content"></div>
+        </dialog>
+        <p id="toast" role="status" hidden></p>
+    </body>
+</html>

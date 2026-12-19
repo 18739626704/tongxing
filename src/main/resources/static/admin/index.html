@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="/app/brand.svg">
   <title>同行管理台</title>
   <link rel="stylesheet" href="/admin/admin.css">
   <link rel="stylesheet" href="/admin/vendor/leaflet.css">
@@ -14,9 +15,9 @@
 <body>
   <header class="top">
     <div class="shell top-inner">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">同</span><span>同行管理台</span></div>
+      <div class="brand"><img src="/app/brand.svg" class="brand-mark" alt=""><span>同行管理台</span></div>
       <nav id="primary-nav" class="main-nav" aria-label="管理台导航" hidden>
-        <button id="nav-users" type="button" aria-current="page">用户管理</button>
+        <button id="nav-users" type="button" aria-current="page">用户与定位</button>
         <button id="nav-audit" type="button">操作日志</button>
       </nav>
       <div id="identity" class="identity" hidden>
@@ -33,7 +34,7 @@
   <main class="shell">
     <p id="notice" class="notice" role="status" hidden></p>
     <section class="panel signin" id="signin" hidden>
-      <h1>管理员登录</h1>
+      <h1>管理员登录</h1><p>同行 · 账号管理与足迹分析</p>
       <form id="login">
         <label>账号<input name="username" autocomplete="username" maxlength="128" required></label>
         <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
@@ -53,12 +54,13 @@
     </section>
     <div id="console" hidden>
       <section id="users-page" aria-labelledby="users-title">
-        <div class="page-title"><h1 id="users-title">用户管理</h1></div>
+        <div class="page-title"><div><h1 id="users-title">用户与定位</h1><p id="updated" role="status"></p></div><button id="reload" type="button">刷新数据</button></div>
+        <div class="metrics" id="metrics" aria-label="全部账号统计与快速筛选"></div>
         <div id="workspace" class="workspace">
           <section class="panel directory" aria-labelledby="accounts-title">
-            <h2 id="accounts-title">账号列表</h2>
+            <h2 id="accounts-title">账号列表</h2><button type="button" class="plain" id="reset-filter">重置筛选</button>
             <form id="search" class="actions search">
-              <input id="query" type="search" placeholder="输入部分登录名或显示名称" aria-label="搜索用户" maxlength="32">
+              <input id="query" type="search" placeholder="搜索账号或昵称" aria-label="搜索用户" maxlength="32">
               <button type="submit" aria-label="搜索用户">搜索</button>
             </form>
             <p id="list-status" class="state-line" role="status"></p>
@@ -71,6 +73,12 @@
           </section>
           <section class="panel detail">
             <button id="back-to-accounts" class="plain mobile-back" type="button">‹ 返回账号列表</button>
+            <div id="insight" hidden>
+              <div class="caption"><div><h2>定位上报趋势</h2><p>全部账号 · 最近 24 个整点时段</p></div><strong id="samples"></strong></div>
+              <div id="hours" role="group" aria-label="分时定位点数量"></div>
+              <div class="caption"><span id="from-hour"></span><span id="bar-hint" role="status"></span><span>当前</span></div>
+              <p class="guide">点击上方「待排查」筛选已开启共享、近 15 分钟无定位点的账号。网页锁屏、信号不佳或设备离线都可能造成间隔。</p>
+            </div>
             <p id="selection-status" class="empty-state" role="status">从账号列表选择用户</p>
             <div id="details" hidden>
               <div class="person">
@@ -79,6 +87,7 @@
                   <h2 id="person-name" tabindex="-1"></h2>
                   <p id="person-username"></p>
                 </div>
+                <button type="button" id="return-summary" class="plain">总览</button>
                 <span id="person-status" class="chip"></span>
               </div>
               <nav class="detail-tabs" aria-label="用户详情">
@@ -88,13 +97,14 @@
                 <button type="button" data-detail-tab="conversation" aria-pressed="false">对话</button>
               </nav>
               <div class="detail-page" data-detail-page="overview">
+                <div class="health"><strong id="health-title"></strong><p id="health-hint"></p></div>
                 <div class="data-grid">
                   <section class="data-card"><h3>最近位置</h3><p id="location-status" class="state-line" role="status"></p><button id="show-recent-route" type="button" hidden>查看当天足迹</button><dl id="location" class="facts"></dl></section>
                   <section class="data-card"><h3>设备状态</h3><p id="device-status" class="state-line"></p><dl id="device" class="facts"></dl></section>
                 </div>
                 <details class="data-card expandable" id="usage" hidden><summary>应用使用时长</summary><ul id="apps" class="record-list"></ul></details>
                 <section class="data-card account-section">
-                  <div><h3>账号信息</h3><dl id="profile" class="facts"></dl></div>
+                  <div><h3>账号信息</h3><dl id="profile" class="facts"></dl><div class="actions quick"><button type="button" id="jump-partner">查看绑定对象</button><button type="button" id="jump-audit">操作日志</button></div></div>
                   <button id="set-account-state" type="button"></button>
                 </section>
               </div>
@@ -103,10 +113,11 @@
                   <label>足迹日期（北京时间）<input id="route-date" type="date" required></label>
                   <div class="day-controls">
                     <button id="route-previous-day" type="button">前一天</button>
-                    <button id="route-next-day" type="button">后一天</button>
+                    <button id="route-today" type="button">今天</button><button id="route-next-day" type="button">后一天</button>
                   </div>
                 </form>
                 <p id="route-status" class="state-line" role="status">选择日期查看足迹</p>
+                <div id="quality-report" hidden><h3>采样分析</h3><p id="sample-stats"></p><p id="sample-gaps"></p></div>
                 <dl id="route-summary" class="route-summary" hidden></dl>
                 <div id="route-map-card" class="route-map-card" hidden>
                   <div id="route-map" role="region" aria-label="足迹地图"></div>
@@ -116,7 +127,7 @@
                   </div>
                 </div>
                 <section id="timeline" class="data-card" aria-labelledby="timeline-heading" hidden>
-                  <h3 id="timeline-heading">足迹时间轴</h3>
+                  <div class="caption"><h3 id="timeline-heading">足迹时间轴</h3><button id="gaps" aria-pressed="false" type="button">仅看中断</button></div>
                   <p id="timeline-status" class="state-line" role="status"></p>
                   <ol id="timeline-items" class="timeline-items"></ol>
                 </section>

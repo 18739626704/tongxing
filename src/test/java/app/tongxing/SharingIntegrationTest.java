@@ -62,6 +62,19 @@ class SharingIntegrationTest {
     }
 
     @Test
+    void publicWebShellDoesNotOpenProtectedData() throws Exception {
+        var visitor = new Client();
+        for (String path : new String[]{"/", "/app", "/app/", "/app/app.js", "/app/maps.js", "/app/app.css",
+                "/app/manifest.webmanifest", "/app/sw.js", "/app/brand.svg", "/admin/route-timeline.js"}) {
+            var response = visitor.sendRoot("GET", path, "", "text/plain", null);
+            assertThat(response.statusCode()).as(path).isEqualTo(200);
+            assertThat(response.headers().firstValue("Content-Security-Policy")).isPresent();
+        }
+        assertThat(visitor.get("/overview").statusCode()).isEqualTo(401);
+        assertThat(visitor.admin("GET", "/api/summary", "", null).statusCode()).isEqualTo(401);
+    }
+
+    @Test
     void adminCanReadStoredRecordsWithoutChangingPartnerAccess() throws Exception {
         String username = "admin_target";
         var member = new Client();
@@ -85,6 +98,19 @@ class SharingIntegrationTest {
                 operator.adminToken()).statusCode()).isEqualTo(204);
         assertThat(operator.get("/overview").statusCode()).isEqualTo(403);
 
+        assertThat(member.admin("GET", "/api/summary", "", null).statusCode()).isEqualTo(403);
+        var summary = json.readTree(operator.admin("GET", "/api/summary", "", null).body());
+        assertThat(summary.path("hourly").size()).isEqualTo(24);
+        assertThat(summary.at("/hourly/23").asInt()+summary.at("/hourly/22").asInt()).isPositive();
+        assertThat(summary.path("sharing").asInt()).isPositive();
+        assertThat(summary.path("paired").asInt()).isGreaterThanOrEqualTo(2);
+        String filtered = "/api/accounts?search=" + username + "&filter=";
+        assertThat(operator.admin("GET", filtered+"SHARING", "", null).body()).contains(username);
+        assertThat(operator.admin("GET", filtered+"UNPAIRED", "", null).body()).doesNotContain(username);
+        assertThat(operator.admin("GET", filtered+"DELAYED", "", null).body()).doesNotContain(username);
+        partner.mutate("PUT", "/sharing", Map.of("enabled", true), 200);
+        assertThat(operator.admin("GET", "/api/accounts?search=AdminPartner&filter=DELAYED", "", null).body())
+                .contains("AdminPartner");
         var accounts = operator.admin("GET", "/api/accounts?search=" + username, "", null);
         assertThat(accounts.statusCode()).isEqualTo(200);
         assertThat(accounts.body()).doesNotContain("passwordHash", "shareKey", "JSESSIONID");

@@ -1,15 +1,15 @@
 :root {
   color-scheme: light;
-  --ink: #17312b;
-  --muted: #53685f;
-  --line: #dde8e2;
-  --green: #176448;
-  --green-deep: #114d39;
-  --wash: #edf5f0;
+  --ink: #23243e;
+  --muted: #666981;
+  --line: #e6e6f1;
+  --green: #6248d9;
+  --green-deep: #4634a5;
+  --wash: #efedff;
   --paper: #ffffff;
-  --canvas: #f4f7f5;
+  --canvas: #f5f6fb;
   --alert: #a33343;
-  --shadow: 0 8px 28px #183b2610;
+  --shadow: 0 8px 28px #28264909;
   color: var(--ink);
   background: var(--canvas);
   font: 15px/1.55 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
@@ -48,11 +48,11 @@ p { margin: 0; color: var(--muted); }
 .search { flex-wrap: nowrap; margin-block-end: 14px; }
 .search input { min-width: 0; width: 100%; }
 .search button { flex: 0 0 auto; }
-button, input { min-height: 40px; font: inherit; color: inherit; border: 1px solid #cbdad2; border-radius: 9px; padding: 7px 12px; background: var(--paper); }
+button, input { min-height: 40px; font: inherit; color: inherit; border: 1px solid #dcddeb; border-radius: 9px; padding: 7px 12px; background: var(--paper); }
 button { cursor: pointer; font-weight: 600; white-space: nowrap; }
-button:hover:not(:disabled) { background: var(--wash); border-color: #a4c6b5; }
+button:hover:not(:disabled) { background: var(--wash); border-color: #b8aeeb; }
 button:disabled { opacity: .45; cursor: default; }
-button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #277a5a; outline-offset: 2px; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #5941ce; outline-offset: 2px; }
 button.primary { background: var(--green); border-color: var(--green); color: #fff; }
 button.primary:hover:not(:disabled) { background: var(--green-deep); }
 button.plain { border-color: transparent; background: transparent; color: var(--green-deep); }
@@ -70,9 +70,9 @@ label input { font-weight: 400; color: var(--ink); }
 .accounts { list-style: none; margin: 0; padding: 0; max-height: 54vh; overflow-y: auto; }
 .accounts li + li { margin-top: 4px; }
 .accounts button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border-color: transparent; background: transparent; padding: 9px 8px; }
-.accounts button[aria-pressed="true"] { background: var(--wash); border-color: #b8d3c5; }
-.accounts button:hover:not(:disabled) { background: #f3f8f5; }
-.avatar { flex: 0 0 auto; width: 42px; height: 42px; display: grid; place-items: center; border-radius: 11px; color: var(--green-deep); background: #e3efe8; font-size: 17px; font-weight: 730; }
+.accounts button[aria-pressed="true"] { background: var(--wash); border-color: #c7bfff; }
+.accounts button:hover:not(:disabled) { background: #f8f7ff; }
+.avatar { flex: 0 0 auto; width: 42px; height: 42px; display: grid; place-items: center; border-radius: 11px; color: var(--green-deep); background: #eeeaff; font-size: 17px; font-weight: 730; }
 .account-name { display: grid; flex: 1; min-width: 0; }
 .account-name strong, .account-name small { overflow: hidden; text-overflow: ellipsis; }
 .account-name small { color: var(--muted); font-size: 12px; font-weight: 400; }
@@ -159,7 +159,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .route-summary div { padding: 9px 10px; background: var(--wash); border-radius: 9px; font-size: 13px; }
 .route-summary dd { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .route-map-card { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; }
-#route-map { height: clamp(310px, 52vh, 570px); isolation: isolate; background: #edf4ef; }
+#route-map { height: clamp(310px, 52vh, 570px); isolation: isolate; background: #eeedf6; }
 .map-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 9px; }
 .map-footer p { font-size: 13px; }
 .map-footer button { min-height: 36px; margin-inline-start: auto; }
@@ -190,3 +190,73 @@ tbody tr:last-child td { border-bottom: 0; }
 .conversation-items li.outgoing { justify-self: end; background: var(--wash); }
 .conversation-items small { color: var(--muted); }
 .conversation-items p { color: var(--ink); white-space: pre-wrap; }
+
+/* Workspace overview and account diagnostics */
+.top {box-shadow:0 4px 30px #25206005}
+.brand-mark {border-radius:28%}
+.signin {border-top:4px solid #755bee;box-shadow:0 20px 62px #44268710}
+.signin .primary {min-height:46px}
+#updated {margin-top:6px;font-size:13px}
+.metrics {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px;margin-bottom:22px}
+.metrics button {position:relative;text-align:left;color:var(--muted);font-size:14px;font-weight:500;box-shadow:var(--shadow);border-color:var(--line);border-radius:16px;padding:15px 18px;overflow:hidden}
+.metrics button:before {content:"";position:absolute;top:20px;right:16px;width:9px;height:9px;border-radius:50%;background:#917cfa;box-shadow:0 0 0 5px #927aff18}
+.metrics [data-filter=SHARING]:before {background:#19a880;box-shadow:0 0 0 5px #2ab0801a}
+.metrics [data-filter=DELAYED]:before {background:#ef9042;box-shadow:0 0 0 5px #f2912b1a}
+.metrics [data-filter=DISABLED]:before,.metrics [data-filter=UNPAIRED]:before {background:#999db7;box-shadow:0 0 0 5px #adb1ca1a}
+.metrics strong {display:block;font-size:29px;color:var(--ink);line-height:1.2;margin-top:6px;font-variant-numeric:tabular-nums}
+.metrics button[aria-pressed=true],.metrics button[aria-pressed=true]:hover {background:linear-gradient(125deg,#7057e5,#5138bf);color:#f3f1ff;border-color:transparent}
+.metrics button[aria-pressed=true] strong {color:white}
+.metrics button[aria-pressed=true]:before{background:white;box-shadow:0 0 0 5px #ffffff20}
+#reset-filter{position:absolute;top:9px;right:8px;font-size:13px}
+#insight {padding:26px 28px 0}
+.caption {display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:13px}
+.caption strong{color:var(--green-deep);font-size:20px}
+.caption p {margin-top:5px}
+#hours {display:flex;height:155px;align-items:end;margin:24px 0 10px;gap:clamp(2px,.5vw,8px);background:repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 25%)}
+#hours button {flex:1;padding:0;display:flex;align-items:end;min-width:0;border:0;border-radius:6px;background:none;height:100%}
+#hours span {width:100%;min-height:6px;border-radius:5px 5px 0 0;background:linear-gradient(#806af1,#b9b1ff)}
+#hours .zero {background:#e3e1f1}
+#hours button:is(:hover,:focus) span {background:#5138bf}
+.guide,.health,#quality-report {margin-top:20px;background:#f5f4ff;color:#51488e;border-radius:12px;padding:14px 16px;font-size:14px}
+.health,#quality-report {margin:0}
+.health p,#quality-report p {margin-top:4px}
+#insight:not([hidden]) + .empty-state {min-height:68px;padding:18px;font-size:14px}
+#selection-status:empty {display:none}
+.quick {margin-top:15px}
+#timeline .caption {margin-bottom:10px}
+#timeline .caption h3 {margin:0;color:var(--ink)}
+#gaps[aria-pressed=true] {background:var(--green);color:white}
+.timeline-row.gap {background:#fff2e4;color:#a3501e}
+.search button,#reload {background:var(--green);color:#fff;border-color:transparent}
+.search button:hover,#reload:hover{background:var(--green-deep)}
+@media(max-width:960px){
+  .metrics{gap:8px}
+  .metrics button{padding:12px}
+  .metrics button:before{right:12px;top:18px;width:6px;height:6px}
+}
+@media(max-width:720px){
+  .metrics{grid-template-columns:repeat(3,1fr);margin-bottom:12px}
+  .metrics strong{font-size:22px}
+  .metrics button{font-size:13px;border-radius:12px;padding:10px}
+  .metrics button:before{top:16px}
+  #users-page:has(.account-open) .metrics {display:none}
+  #users-title{font-size:21px}
+  #updated{font-size:11px}
+  .directory{position:relative}
+  .workspace:not(.account-open) .detail:has(#insight:not([hidden])){display:block;order:-1}
+  .workspace:not(.account-open){display:flex;flex-direction:column;gap:12px;align-items:stretch}
+  #insight{padding:15px}
+  #hours{height:94px;margin-top:15px}
+  #insight .caption strong{font-size:16px}
+  .guide{font-size:12px;margin-top:12px}
+  #insight:not([hidden]) + .empty-state{display:none}
+  .detail{min-height:auto}
+  .person{gap:7px}
+  .person-name h2{font-size:18px}
+  .person>.avatar{width:38px;height:38px}
+  .quick{gap:4px}
+  .quick button{padding:6px 9px}
+  .detail-tabs button{padding-inline:8px;font-size:14px}
+  input{font-size:16px}
+}
+@media(max-width:720px){.workspace:not(.account-open) .mobile-back{display:none}}
