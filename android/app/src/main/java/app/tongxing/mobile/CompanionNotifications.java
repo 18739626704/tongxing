@@ -65,6 +65,7 @@ public final class CompanionNotifications extends JobService {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         manager.cancel(72);
         manager.cancel(73);
+        manager.cancel(74);
     }
 
     static void poll(Context context) throws Exception {
@@ -162,11 +163,35 @@ public final class CompanionNotifications extends JobService {
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(target).setAutoCancel(true).build());
     }
 
+    // A job cannot freely launch a location service on modern Android. Offer
+    // a visible way back to the app, never override a pause or a revoked session.
+    private void checkInterrupted() throws Exception {
+        Api api = Api.get(this);
+        String account = api.accountKey();
+        if (LocationSharing.active() || !api.hasSession() || !api.restoreLocationOnBoot()
+                || api.sharingNeedsReview() || api.pausePending()) return;
+        JSONObject state = api.getObject("/overview");
+        JSONObject self = state.optJSONObject("self");
+        if (self == null || !self.optBoolean("sharing") || state.isNull("pairId")
+                || DeviceStatus.fresh(self.optJSONObject("lastLocation"), System.currentTimeMillis())) return;
+        var manager = getSystemService(NotificationManager.class);
+        if (!manager.areNotificationsEnabled() || LocationSharing.active() || !api.hasSession()
+                || !account.equals(api.accountKey()) || api.sharingNeedsReview() || api.pausePending()) return;
+        PendingIntent open = PendingIntent.getActivity(this, 74, new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(74, new Notification.Builder(this, messageChannel(this))
+                .setSmallIcon(R.drawable.ic_position).setContentTitle("位置共享已中断")
+                .setContentText("点此重新打开同行，检查后台权限并恢复共享")
+                .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentIntent(open).setAutoCancel(true).build());
+    }
+
     @Override public boolean onStartJob(JobParameters params) {
         new Thread(() -> {
             boolean retry = false;
             try {
                 poll(this);
+                checkInterrupted();
             } catch (Api.Failure error) {
                 retry = error.status >= 500;
             } catch (Exception error) {

@@ -19,6 +19,7 @@ public class Member {
     public boolean deviceStatusEnabled;
     public String deviceModel;
     public String networkType;
+    public String wifiName;
     public Long deviceStatusAt;
     public Long deviceUnlockedAt;
     public String deviceMotion;

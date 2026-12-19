@@ -28,6 +28,20 @@ class SavedPlaces {
                 pair, owner);
     }
 
+    String nearby(String pair, String owner, JourneyDetector.Fix anchor) {
+        double closest = PLACE_RADIUS_METRES - anchor.accuracy();
+        String name = "";
+        for (Place place : findAll(pair, owner)) {
+            double distance = GeoDistance.distanceMeters(anchor.latitude(), anchor.longitude(),
+                    place.latitude(), place.longitude());
+            if (distance < closest) {
+                closest = distance;
+                name = place.name();
+            }
+        }
+        return name;
+    }
+
     Place add(String id, String pair, String owner, String name, Coordinates point) {
         jdbc.update("""
                 INSERT INTO companion_place(id, pair_id, owner_id, name, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)

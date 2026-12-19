@@ -410,6 +410,52 @@ class SharingIntegrationTest {
     }
 
     @Test
+    void namedWifiRequiresExplicitChoiceAndAChange() throws Exception {
+        Client first = new Client();
+        Client second = new Client();
+        first.signIn("First");
+        second.signIn("Second");
+        second.mutate("POST", "/pair", Map.of("code", first.mutate("POST", "/invite", "", 200).path("code").asText()), 204);
+        String key = first.mutate("PUT", "/sharing", Map.of("enabled", true), 200).path("shareKey").asText();
+        first.mutate("PUT", "/device-status-sharing", Map.of("enabled", true), 204);
+        long now = System.currentTimeMillis();
+        var reading = new java.util.HashMap<>(sample(key, 34.76, now));
+        reading.put("networkType", "WIFI");
+        reading.put("wifiName", "测试网络");
+        first.mutate("POST", "/positions", reading, 204);
+        assertThat(second.overview().toString()).doesNotContain("测试网络");
+        reading.put("shareWifiName", true);
+        for (int i = 1; i <= 2; i++) {
+            reading.put("id", UUID.randomUUID().toString());
+            reading.put("recordedAt", now + i);
+            first.mutate("POST", "/positions", reading, 204);
+        }
+        assertThat(second.overview().at("/partner/device/wifiName").asText()).isEqualTo("测试网络");
+        assertThat(second.feed().path("events").findValuesAsText("text")).containsOnlyOnce("已连接 Wi-Fi · 测试网络");
+        reading.put("id", UUID.randomUUID().toString());
+        reading.put("recordedAt", now + 3);
+        reading.put("wifiName", "客厅");
+        first.mutate("POST", "/positions", reading, 204);
+        assertThat(second.feed().at("/events/0/text").asText()).contains("客厅");
+        first.mutate("PUT", "/device-status-sharing", Map.of("enabled", false), 204);
+        assertThat(second.feed().toString()).doesNotContain("测试网络", "客厅");
+        assertThat(second.overview().toString()).doesNotContain("客厅");
+    }
+
+    @Test
+    void labelSelectionAvoidsUnrelatedShopsAndRedactedNetworks() throws Exception {
+        assertThat(SharingService.safeWifi("<unknown ssid>")).isNull();
+        assertThat(SharingService.safeWifi("00:11:22:33:44:55")).isNull();
+        var result = json.readTree("""
+                {"regeocode":{"aois":[{"distance":"0","name":"春风小区"}],
+                "pois":[{"name":"便利店","distance":1},{"name":"春风公园","distance":"52"}]}}
+                """);
+        assertThat(AmapPlaceNames.areaName(result)).isEqualTo("春风小区");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) result.path("regeocode")).remove("aois");
+        assertThat(AmapPlaceNames.areaName(result)).isEqualTo("春风公园");
+    }
+
+    @Test
     void checkInsAndLowBatteryReachOnlyPartnerAndSosLocationRequiresLiveConsent() throws Exception {
         Client alice = new Client();
         Client bob = new Client();

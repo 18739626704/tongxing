@@ -104,7 +104,6 @@ public final class MainActivity extends ComponentActivity {
     private TextView partnerDeviceLine;
     private boolean resumed;
     private long nextSharingAttempt;
-    private boolean restoring;
     private JSONObject feedCache;
     private android.os.CancellationSignal sosFixRequest;
     private JSONArray knownPlaces = new JSONArray();
@@ -736,6 +735,7 @@ public final class MainActivity extends ComponentActivity {
                 else showAmapConsent();
             });
         }
+        settingsAction(privacy, "动态里的地名与 Wi-Fi", false, this::eventOptions);
         settingsAction(privacy, "紧急联系人", false, this::editEmergencyContact);
         settingsAction(privacy, "常去地点与到达提醒", false, this::showSavedPlaces);
         LinearLayout support = card(content);
@@ -750,6 +750,37 @@ public final class MainActivity extends ComponentActivity {
         label(content, "同行 " + BuildConfig.VERSION_NAME + (Api.fixedServer() ? " · 直连版" : " · 标准版"), 13, MUTED)
                 .setGravity(Gravity.CENTER);
         hint = label(content, "", 14, MUTED);
+    }
+
+    private void eventOptions() {
+        var config = overview == null ? null : overview.optJSONObject("mapConfig");
+        boolean geocoder = config != null && config.optBoolean("placeNamesAvailable");
+        boolean supportsWifi = config != null && config.optBoolean("wifiNamesAvailable");
+        boolean[] values = {api.placeLabels(), api.shareWifi()};
+        String details = "开启后，仅在共享期间向伴侣显示。动态会保存在所用服务器，关闭后不再发送新名称。"
+                + (geocoder ? "\n到离地点可将停留坐标交给高德解析为附近小区或公园。"
+                        : "\n服务器未提供高德地名解析。新版服务端也可匹配自己的常去地点。")
+                + (supportsWifi ? "\nWi-Fi 名称需要系统允许读取，读不到时仅显示网络类型。"
+                        : "\n当前服务器暂不支持 Wi-Fi 名称，升级后生效。");
+        var body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(22), dp(12), dp(22), dp(10));
+        label(body, details, 14, MUTED);
+        var places = new android.widget.CheckBox(this);
+        places.setText("报备停留地名 · 含高德解析");
+        places.setChecked(values[0]);
+        body.addView(places);
+        var wifi = new android.widget.CheckBox(this);
+        wifi.setText("分享已连接的 Wi-Fi 名称");
+        wifi.setChecked(values[1]);
+        body.addView(wifi);
+        var dialog = new AlertDialog.Builder(this).setTitle("动态详情").setView(body)
+                .setNeutralButton("高德隐私政策", null)
+                .setPositiveButton("保存", (d, w) -> {
+                    api.placeLabels(places.isChecked());
+                    api.shareWifi(wifi.isChecked());
+                }).setNegativeButton("取消", null).show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> showAmapPrivacy());
     }
 
     private void logout() {
@@ -795,10 +826,14 @@ public final class MainActivity extends ComponentActivity {
                 .setMessage("高德 SDK 用于显示地图，会按其隐私政策处理设备、网络和位置相关信息。"
                         + "同意后自动使用高德底图，可在设置中随时停用。此选择与向伴侣共享位置独立。")
                 .setNeutralButton("高德隐私政策", null)
-                .setPositiveButton("同意", (dialog, which) -> setAmapAllowed(true))
+                .setPositiveButton("同意并使用高德", (dialog, which) -> setAmapAllowed(true))
                 .setNegativeButton("使用默认地图", (dialog, which) -> setAmapAllowed(false))
                 .create();
-        mapPrivacyDialog.setOnDismissListener(dialog -> mapPrivacyDialog = null);
+        mapPrivacyDialog.setOnCancelListener(dialog -> api.allowAmapMap(false));
+        mapPrivacyDialog.setOnDismissListener(dialog -> {
+            mapPrivacyDialog = null;
+            if (!isFinishing() && !isDestroyed()) checkSetup();
+        });
         mapPrivacyDialog.show();
         mapPrivacyDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> showAmapPrivacy());
     }
@@ -975,7 +1010,7 @@ public final class MainActivity extends ComponentActivity {
             settingsAction(permissionRows, api.sharingNeedsReview() ? "恢复共享" : "暂停共享",
                     !api.sharingNeedsReview(), this::toggleSharing);
         }
-        label(permissionRows, "iQOO / vivo 如仍限制后台运行，在电池或 i 管家允许同行后台耗电和自启动。", 13, MUTED);
+        label(permissionRows, "iQOO / vivo 还可在系统设置搜索「自启动」和「后台耗电管理」，允许同行后台运行。在最近任务中给同行加锁，减少一键清理误关。系统强行停止后需要重新打开。", 13, MUTED);
     }
 
     private String featureStatus(JSONObject self, String feature, String pending) {
@@ -1646,6 +1681,8 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void stopPositionCollection() {
+        api.forgetRunning();
+        getSystemService(android.app.NotificationManager.class).cancel(74);
         stopService(new Intent(this, LocationSharing.class));
         if (getDatabasePath("pending-positions.db").isFile()) {
             try (var queue = new PendingPositions(this)) { queue.clear(); }
@@ -1722,35 +1759,22 @@ public final class MainActivity extends ComponentActivity {
 
     private void maybeResumeSharing() {
         long now = android.os.SystemClock.elapsedRealtime();
-        if (!resumed || restoring || now < nextSharingAttempt || LocationSharing.running()
+        if (!resumed || now < nextSharingAttempt || LocationSharing.active()
                 || api.pausePending() || api.sharingNeedsReview() || !hasLocationPermission() || !systemLocationEnabled()) return;
-        boolean previouslySharing = serverSharing();
         String pair = currentPair();
-        if (pair.isEmpty()) return;
-        restoring = true;
+        // Start while the activity is visible. The service owns the network handshake,
+        // so locking the phone while /sharing is pending won't cancel it.
+        if (pair.isEmpty() && !(overview == null && api.restoreLocationOnBoot())) return;
         nextSharingAttempt = now + 10_000;
-        String account = api.accountKey();
-        execute(() -> {
-            if (api.sharingNeedsReview() || api.pausePending() || !account.equals(api.accountKey())) return null;
-            JSONObject state = previouslySharing ? api.getObject("/sharing")
-                    : api.mutate("PUT", "/sharing", Api.json("enabled", true, "pairId", pair));
-            return state.getString("shareKey");
-        }, key -> {
-            restoring = false;
-            if (key != null && resumed && authenticated && !busy && account.equals(api.accountKey())
-                    && pair.equals(currentPair()) && !api.pausePending() && !api.sharingNeedsReview() && !LocationSharing.running()) {
-                startSharingService(key);
-                if (!previouslySharing) refresh(false);
-            } else if (!resumed) nextSharingAttempt = 0;
-        }, error -> {
-            restoring = false;
-            if (!account.equals(api.accountKey()) || api.pausePending()) return;
-            if (error instanceof Api.Failure failure) {
-                if (failure.status == 401) { showError(error); return; }
-                if (failure.status == 409) refresh(false);
-            }
-            if (tab == 0 && hint != null) hint.setText("同步暂未启动，正在重试");
-        });
+        Intent intent = new Intent(this, LocationSharing.class).setAction(LocationSharing.CONNECT)
+                .putExtra(LocationSharing.ACCOUNT, api.accountKey());
+        if (!pair.isEmpty() && !serverSharing()) intent.putExtra(LocationSharing.PAIR, pair);
+        try {
+            startForegroundService(intent);
+            if (tab == 0 && hint != null) hint.setText("正在确认共享状态…");
+        } catch (RuntimeException blocked) {
+            if (tab == 0 && hint != null) hint.setText("定位服务暂未启动，请检查系统位置权限");
+        }
     }
 
     private void checkSetup() {
@@ -1782,15 +1806,6 @@ public final class MainActivity extends ComponentActivity {
         return true;
     }
 
-    private void startSharingService(String key) {
-        try {
-            startForegroundService(new Intent(this, LocationSharing.class).putExtra(LocationSharing.KEY, key));
-            if (tab == 0 && hint != null) hint.setText("正在等候定位");
-        } catch (RuntimeException error) {
-            if (tab == 0 && hint != null) hint.setText("定位服务暂未启动，请检查系统位置权限");
-        }
-    }
-
     private void refresh(boolean recenter) {
         if (busy || refreshing || !authenticated) return;
         int screen = generation;
@@ -1814,7 +1829,8 @@ public final class MainActivity extends ComponentActivity {
             long receivedAt = android.os.SystemClock.elapsedRealtime();
             JSONObject self = state.optJSONObject("self");
             String pair = state.isNull("pairId") ? "" : state.optString("pairId", "");
-            boolean locationUnavailable = !hasLocationPermission() || !systemLocationEnabled();
+            // A temporary system GPS toggle must not revoke the generation and erase queued samples.
+            boolean locationUnavailable = !hasLocationPermission();
             if (self != null && self.optBoolean("sharing") && !pair.isEmpty() && !state.isNull("pairId")
                     && (api.sharingNeedsReview() || locationUnavailable)) {
                 try {
@@ -1881,6 +1897,11 @@ public final class MainActivity extends ComponentActivity {
             overviewAt = state.receivedAt;
             offline = false;
             if (!previousPair.equals(currentPair())) {
+                if (!previousPair.isEmpty()) {
+                    api.shareWifi(false);
+                    api.placeLabels(false);
+                    stopPositionCollection();
+                }
                 partnerFocus = false;
                 routeHighlight = null;
                 displayedRoute = null;
@@ -1901,6 +1922,8 @@ public final class MainActivity extends ComponentActivity {
             LiveWidget.update(this, overview);
             updateOverview(recenter);
             maybeResumeSharing();
+            if (resumed && page == 0 && !api.mapChosen() && amapConfigured() && permissionDialog == null
+                    && !isFinishing() && !isDestroyed()) showAmapConsent();
             if (mapPrivacyDialog == null) checkSetup();
             updatePermissionChip();
             if (page == 1) {
@@ -1978,6 +2001,8 @@ public final class MainActivity extends ComponentActivity {
             String motion = recentDevice ? DeviceStatus.motionLabel(device.optString("motion")) : "";
             if (!motion.isEmpty()) screenTime = appendDetail(screenTime, "移动状态 · " + motion);
             String network = DeviceStatus.networkLabel(device.optString("network"));
+            String ssid = device.isNull("wifiName") ? null : DeviceStatus.cleanName(device.optString("wifiName"));
+            if (ssid != null && "WIFI".equals(device.optString("network"))) network += " · " + ssid;
             if (!network.isEmpty()) screenTime = appendDetail(screenTime, "最近网络 · " + network);
             long unlock = device.optLong("unlockedAt");
             if (unlock > 0) screenTime = appendDetail(screenTime, "最近解锁 " + clockTime(unlock));

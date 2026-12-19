@@ -23,6 +23,14 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 public final class LocationSharing extends Service implements LocationListener {
+    static final String CONNECT = "app.tongxing.mobile.CONNECT";
+    static final String ACCOUNT = "account";
+    static final String PAIR = "pair";
+    private static volatile boolean connecting;
+    private String enablePair;
+    private boolean handshakePending;
+    private boolean destroyed;
+    static boolean active() { return running || connecting; }
     static final String KEY = "share_key";
     static final String RESTORE = "app.tongxing.mobile.RESTORE_LOCATION";
     static final String STOP = "app.tongxing.mobile.STOP";
@@ -49,6 +57,7 @@ public final class LocationSharing extends Service implements LocationListener {
     }
 
     static String diagnostics() {
+        if (connecting) return "正在确认共享会话 · 断网时自动重试";
         if (!running) return "当前未运行定位服务";
         long now = SystemClock.elapsedRealtime();
         String signal = lastSample == 0 ? "等待信号" : source + " · 估计误差 " + accuracyMeters + " 米";
@@ -197,6 +206,41 @@ public final class LocationSharing extends Service implements LocationListener {
         lastScreenAt = now;
     }
 
+    private android.net.ConnectivityManager.NetworkCallback networkMonitor;
+    private boolean networkReady;
+    private void monitorNetwork() {
+        if (networkMonitor != null) return;
+        networkMonitor = new android.net.ConnectivityManager.NetworkCallback() {
+            @Override public void onLost(android.net.Network network) { networkReady = false; }
+            @Override public void onAvailable(android.net.Network network) { networkReady = false; }
+            @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) {
+                if (destroyed) return;
+                boolean ready = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                boolean restored = ready && !networkReady;
+                networkReady = ready;
+                if (!restored) return;
+                if (shareKey == null) {
+                    if (restoringAccount != null && !handshakePending) {
+                        main.removeCallbacks(retryRestore);
+                        restore();
+                    }
+                    return;
+                }
+                nextAttempt = lastFreshAttempt = 0;
+                main.removeCallbacks(retry);
+                upload();
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastGoodSignal > 15_000) {
+                    nextRecovery = 0;
+                    checkProviders();
+                }
+            }
+        };
+        try {
+            getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networkMonitor, main);
+        } catch (RuntimeException unavailable) { networkMonitor = null; }
+    }
+
     private long unlockCheckedAt;
     private long unlockAt;
 
@@ -211,9 +255,15 @@ public final class LocationSharing extends Service implements LocationListener {
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (intent == null || RESTORE.equals(intent.getAction())) {
-            if (android.os.Build.VERSION.SDK_INT >= 29 && checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                    != PackageManager.PERMISSION_GRANTED) {
+        boolean foreground = intent != null && CONNECT.equals(intent.getAction());
+        if (foreground && !api.accountKey().equals(intent.getStringExtra(ACCOUNT))) {
+            if (!active()) stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (intent == null || foreground || RESTORE.equals(intent.getAction())) {
+            if (!hasLocationPermission() || (!foreground && (!api.restoreLocationOnBoot()
+                    || (android.os.Build.VERSION.SDK_INT >= 29 && checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                    != PackageManager.PERMISSION_GRANTED)))) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
@@ -223,8 +273,11 @@ public final class LocationSharing extends Service implements LocationListener {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            if (shareKey == null) {
+            if (shareKey == null && !connecting) {
+                connecting = true;
+                enablePair = foreground ? intent.getStringExtra(PAIR) : null;
                 restoringAccount = api.accountKey();
+                monitorNetwork();
                 restore();
             }
             return START_STICKY;
@@ -239,6 +292,7 @@ public final class LocationSharing extends Service implements LocationListener {
     }
 
     private void restore() {
+        if (handshakePending || destroyed || shareKey != null) return;
         String account = restoringAccount;
         Api api = Api.get(this);
         if (account == null || !account.equals(api.accountKey()) || !api.hasSession()
@@ -246,17 +300,35 @@ public final class LocationSharing extends Service implements LocationListener {
             stopSelf();
             return;
         }
+        handshakePending = true;
+        String pair = enablePair;
         worker.execute(() -> {
             try {
-                String key = api.getObject("/sharing").getString("shareKey");
+                String key;
+                synchronized (api) {
+                    if (!account.equals(api.accountKey()) || api.pausePending() || api.sharingNeedsReview()
+                            || !hasLocationPermission()) {
+                        main.post(() -> { if (!destroyed) stopSelf(); });
+                        return;
+                    }
+                    JSONObject state = pair == null ? api.getObject("/sharing")
+                            : api.mutate("PUT", "/sharing", Api.json("enabled", true, "pairId", pair));
+                    key = state.getString("shareKey");
+                }
                 main.post(() -> {
-                    if (shareKey == null && account.equals(api.accountKey()) && !api.sharingNeedsReview()
-                            && !api.pausePending()) startLocation(key);
+                    handshakePending = false;
+                    if (destroyed || shareKey != null) return;
+                    if (account.equals(api.accountKey()) && !api.sharingNeedsReview()
+                            && !api.pausePending() && hasLocationPermission()) startLocation(key);
+                    else stopSelf();
                 });
             } catch (Exception error) {
                 main.post(() -> {
-                    if (shareKey != null || !account.equals(restoringAccount)) return;
+                    handshakePending = false;
+                    if (destroyed || shareKey != null || !account.equals(restoringAccount)) return;
+                    if (!account.equals(api.accountKey())) { stopSelf(); return; }
                     if (error instanceof Api.Failure failure && (failure.status == 401 || failure.status == 409)) {
+                        api.forgetRunning();
                         discardPositions();
                         stopSelf();
                     } else {
@@ -278,16 +350,17 @@ public final class LocationSharing extends Service implements LocationListener {
             return;
         }
         // Low-quality network callbacks must not conceal a stalled GPS stream.
-        if (now >= nextRecovery && (now - lastProviderFix >= 45_000 || now - lastGoodSignal >= 60_000)) {
+        if (now >= nextRecovery && (now - lastProviderFix >= 20_000 || now - lastGoodSignal >= 35_000)) {
             recoveries++;
             recoveryUntil = now + 30_000;
-            nextRecovery = now + 90_000;
+            nextRecovery = now + (now - lastGoodSignal > 180_000 ? 90_000 : 35_000);
             subscribe();
+            requestFreshFix();
         } else adjustSampling();
         syncStepSensor();
         upload();
         main.removeCallbacks(providerWatchdog);
-        main.postDelayed(providerWatchdog, 15_000);
+        main.postDelayed(providerWatchdog, 10_000);
     }
 
     private void discardPositions() {
@@ -296,6 +369,7 @@ public final class LocationSharing extends Service implements LocationListener {
     }
 
     private void startLocation(String key) {
+        connecting = false;
         boolean wasRunning = shareKey != null;
         shareKey = key;
         restoringAccount = null;
@@ -312,7 +386,7 @@ public final class LocationSharing extends Service implements LocationListener {
         backlog = pending.size(sharingAccount, key);
         lastGoodSignal = startedAt;
         recoveryUntil = startedAt + 30_000;
-        nextRecovery = startedAt + 45_000;
+        nextRecovery = startedAt + 20_000;
         lastAccurateGps = 0;
         lastProviderFix = SystemClock.elapsedRealtime();
         uploadDelayed = false;
@@ -323,7 +397,9 @@ public final class LocationSharing extends Service implements LocationListener {
             running = true;
             Api.get(this).rememberLocationRunning();
             if (!wasRunning) {
+                monitorNetwork();
                 registerScreenChanges();
+                getSystemService(NotificationManager.class).cancel(74);
                 main.post(pollFeed);
             }
             subscribe();
@@ -345,20 +421,48 @@ public final class LocationSharing extends Service implements LocationListener {
         screenReceiverRegistered = true;
     }
 
+    private android.os.CancellationSignal currentFix;
+    @SuppressLint("MissingPermission")
+    private void requestFreshFix() {
+        if (android.os.Build.VERSION.SDK_INT < 30 || locations == null || shareKey == null) return;
+        if (currentFix != null) currentFix.cancel();
+        android.os.CancellationSignal token = new android.os.CancellationSignal();
+        currentFix = token;
+        String generation = shareKey;
+        for (String provider : providers()) {
+            try {
+                if (!locations.isProviderEnabled(provider)) continue;
+                locations.getCurrentLocation(provider, token, getMainExecutor(), point -> {
+                    if (!destroyed && generation.equals(shareKey) && !token.isCanceled() && point != null)
+                        onLocationChanged(point);
+                });
+                main.postDelayed(token::cancel, 12_000);
+                return;
+            } catch (RuntimeException unavailable) { /* try the next enabled source */ }
+        }
+    }
+
+    private java.util.List<String> providers() {
+        var result = new java.util.ArrayList<String>();
+        boolean fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (hasLocationPermission()) {
+            if (android.os.Build.VERSION.SDK_INT >= 31) result.add(LocationManager.FUSED_PROVIDER);
+            if (fine) result.add(LocationManager.GPS_PROVIDER);
+            result.add(LocationManager.NETWORK_PROVIDER);
+        }
+        return result;
+    }
+
     @SuppressLint("MissingPermission")
     private void subscribe() {
         if (shareKey == null) return;
         locations = getSystemService(LocationManager.class);
         main.removeCallbacks(retryProviders);
-        boolean fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-        boolean coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-        String[] providers = fine ? new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}
-                : coarse ? new String[]{LocationManager.NETWORK_PROVIDER} : new String[0];
         requestedInterval = providerInterval(SystemClock.elapsedRealtime());
         requestMs = requestedInterval;
         boolean registered = false;
         Location best = null;
-        for (String provider : providers) {
+        for (String provider : providers()) {
             try {
                 if (!locations.isProviderEnabled(provider)) continue;
                 long interval = requestedInterval;
@@ -437,10 +541,12 @@ public final class LocationSharing extends Service implements LocationListener {
                 || accuracy < 0 || accuracy > 10_000) return;
         boolean gps = LocationManager.GPS_PROVIDER.equals(location.getProvider());
         if (fixAt >= lastSample) {
-            source = gps ? "GPS" : "网络定位";
+            source = gps ? "GPS" : "fused".equals(location.getProvider()) ? "融合定位" : "网络定位";
             lastSample = fixAt;
             accuracyMeters = Math.round(accuracy);
         }
+        boolean reacquired = accuracy <= 35 && fixAt - lastGoodSignal >= 20_000;
+        if (reacquired) recoveryUntil = Math.max(recoveryUntil, fixAt + 30_000);
         if (accuracy <= 35) lastGoodSignal = Math.max(lastGoodSignal, fixAt);
         if (accuracy <= 100) latestUsable = Math.max(latestUsable, fixAt);
         else if (latestUsable > 0 && fixAt - latestUsable < 45_000) return;
@@ -458,6 +564,8 @@ public final class LocationSharing extends Service implements LocationListener {
         boolean live = !fixes.delayed(fixAt);
         long interval = cadence.interval(fixAt);
         if (!live && accuracy <= 25) interval = 1_750;
+        if (live && fixAt < recoveryUntil && accuracy <= 60) interval = Math.min(interval, 2_500);
+        if (live && reacquired) interval = 1;
         if (live && accuracy <= 25 && accuracy * 2 < previousAccuracy) interval = 1;
         if (!fixes.accept(fixAt, now, accuracy <= 100, interval)) return;
         if (live) previousAccuracy = accuracy;
@@ -548,7 +656,11 @@ public final class LocationSharing extends Service implements LocationListener {
         });
     }
 
-    private void appendDeviceStatus(Api api, JSONObject sample, long now) {
+    private void appendDeviceStatus(Api api, JSONObject sample, long now) throws org.json.JSONException {
+        sample.remove("shareWifiName");
+        sample.remove("wifiName");
+        sample.remove("amapPlaceNames");
+        if (api.placeLabels()) sample.put("amapPlaceNames", true);
         sample.remove("unlockedAt");
         sample.remove("deviceModel");
         sample.remove("networkType");
@@ -558,7 +670,15 @@ public final class LocationSharing extends Service implements LocationListener {
             return;
         }
         try {
+            if (System.currentTimeMillis() - sample.optLong("recordedAt") > 30_000) return;
             DeviceStatus.append(this, sample);
+            if (api.shareWifi() && "WIFI".equals(sample.optString("networkType"))) {
+                String name = DeviceStatus.currentWifi(this);
+                if (name != null) {
+                    sample.put("shareWifiName", true);
+                    sample.put("wifiName", name);
+                }
+            }
             if (unlockCheckedAt == 0 || now - unlockCheckedAt >= 60_000) {
                 unlockAt = ScreenTime.latestUnlock(this, System.currentTimeMillis());
                 unlockCheckedAt = now;
@@ -592,7 +712,12 @@ public final class LocationSharing extends Service implements LocationListener {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL).setSmallIcon(app.tongxing.mobile.R.drawable.ic_position)
-                .setContentTitle("同行正在共享位置").setContentText("轻触查看同步状态和共享授权")
+                .setContentTitle(shareKey == null ? "同行正在确认共享状态" : "同行正在共享位置")
+                .setContentText("轻触查看同步状态和共享授权")
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .addAction(new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_position),
+                        "暂停共享", PendingIntent.getService(this, 41, new Intent(this, LocationSharing.class).setAction(STOP),
+                        PendingIntent.FLAG_IMMUTABLE)).build())
                 .setOngoing(true).setContentIntent(open).build();
     }
 

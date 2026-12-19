@@ -219,7 +219,7 @@ class SharingService {
         Member partner = partnerOf(self);
         long now = System.currentTimeMillis();
         return new Overview(status(self, now), partner == null ? null : status(partner, now), now, self.pairId,
-                new MapConfig(amapAndroidKey, placeNames.configured()));
+                new MapConfig(amapAndroidKey, placeNames.configured(), true));
     }
 
     public List<Account> adminAccounts(String search, String after) {
@@ -390,7 +390,7 @@ class SharingService {
         clearInsights(self.id);
         jdbc.update("UPDATE companion_place SET watching = FALSE, armed = FALSE, inside_at = NULL WHERE pair_id = ? AND owner_id <> ?",
                 self.pairId, self.id);
-        jdbc.update("DELETE FROM companion_event WHERE sender_id = ? AND kind IN ('ARRIVE', 'LEAVE', 'AUTO_ARRIVE', 'AUTO_LEAVE', 'NETWORK', 'CHARGING', 'MOTION', 'LOW_BATTERY')", self.id);
+        jdbc.update("DELETE FROM companion_event WHERE sender_id = ? AND kind IN ('ARRIVE', 'LEAVE', 'AUTO_ARRIVE', 'AUTO_LEAVE', 'NETWORK', 'WIFI_CONNECTED', 'CHARGING', 'MOTION', 'LOW_BATTERY')", self.id);
     }
 
     @Scheduled(fixedDelay = 3_600_000)
@@ -660,8 +660,13 @@ class SharingService {
         String kind = arrived ? "AUTO_ARRIVE" : "AUTO_LEAVE";
         var anchor = arrived ? update.state().anchor() : state.anchor();
         String suffix = arrived ? "" : durationAtStop(state);
-        addEvent(self, kind, (arrived ? "已到达新的停留区域" : "已离开上一停留区域") + suffix, sample.recordedAt);
-        if (namePlaces) {
+        // Only use the sender's own saved names when they opted in. Never expose
+        // the other person's private list of places to the sender.
+        String known = namePlaces ? places.nearby(self.pairId, self.id, anchor) : "";
+        String label = known.isEmpty() ? (arrived ? "已到达新的停留区域" : "已离开上一停留区域")
+                : (arrived ? "已到达" : "已离开") + known + "附近";
+        addEvent(self, kind, label + suffix, sample.recordedAt);
+        if (namePlaces && known.isEmpty()) {
             placeNames.enrich(self.pairId, self.id, kind, sample.recordedAt, anchor, arrived ? "已到达" : "已离开", suffix);
         }
     }
@@ -703,7 +708,7 @@ class SharingService {
         jdbc.update("UPDATE member SET device_status_enabled = ? WHERE id = ?", enabled, self.id);
         if (!enabled) {
             clearDevice(self.id);
-            jdbc.update("DELETE FROM companion_event WHERE sender_id = ? AND kind IN ('NETWORK', 'CHARGING', 'MOTION', 'LOW_BATTERY')", self.id);
+            jdbc.update("DELETE FROM companion_event WHERE sender_id = ? AND kind IN ('NETWORK', 'WIFI_CONNECTED', 'CHARGING', 'MOTION', 'LOW_BATTERY')", self.id);
         }
     }
 
@@ -768,7 +773,11 @@ class SharingService {
     private void recordDeviceStatus(Member self, Reading reading, PositionSample sample, PositionSample previous, long now) {
         String previousNetwork = visibleNetwork(self.networkType);
         String network = visibleNetwork(reading.networkType());
-        if (network != null && previousNetwork != null && !network.equals(previousNetwork)) {
+        String wifi = "WIFI".equals(network) && Boolean.TRUE.equals(reading.shareWifiName())
+                ? safeWifi(reading.wifiName()) : null;
+        if (wifi != null && (!wifi.equals(self.wifiName) || !"WIFI".equals(previousNetwork))) {
+            addEvent(self, "WIFI_CONNECTED", "已连接 Wi-Fi · " + wifi, sample.recordedAt);
+        } else if (network != null && previousNetwork != null && !network.equals(previousNetwork)) {
             addEvent(self, "NETWORK", network, sample.recordedAt);
         }
         if (network == null) network = previousNetwork;
@@ -796,10 +805,20 @@ class SharingService {
             settled = candidate;
         }
         jdbc.update("""
-                UPDATE member SET device_model = ?, network_type = ?, device_status_at = ?,
+                UPDATE member SET device_model = ?, network_type = ?, wifi_name = ?, device_status_at = ?,
                     device_unlocked_at = ?, device_motion = ?, candidate_motion = ?
                 WHERE id = ?
-                """, model, network, sample.recordedAt, unlock, settled, candidate, self.id);
+                """, model, network, wifi, sample.recordedAt, unlock, settled, candidate, self.id);
+    }
+
+    static String safeWifi(String raw) {
+        if (raw == null) return null;
+        String name = raw.strip();
+        if (name.isEmpty() || name.length() > 64 || name.equalsIgnoreCase("<unknown ssid>")
+                || name.equalsIgnoreCase("0x") || name.matches("(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}")
+                || name.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT))
+            return null;
+        return name;
     }
 
     private static String visibleNetwork(String value) {
@@ -820,7 +839,7 @@ class SharingService {
     }
 
     private void clearDevice(String id) {
-        jdbc.update("UPDATE member SET device_model = NULL, network_type = NULL, device_status_at = NULL, device_unlocked_at = NULL, device_motion = NULL, candidate_motion = NULL WHERE id = ?", id);
+        jdbc.update("UPDATE member SET device_model = NULL, network_type = NULL, wifi_name = NULL, device_status_at = NULL, device_unlocked_at = NULL, device_motion = NULL, candidate_motion = NULL WHERE id = ?", id);
     }
 
     private void clearInsights(String id) {
@@ -902,7 +921,7 @@ class SharingService {
                 : sharing ? lastPoint(member, now) : null;
         DeviceStatus device = showStored && (administrator || member.deviceStatusEnabled) && member.deviceStatusAt != null
                 ? new DeviceStatus(member.deviceModel, visibleNetwork(member.networkType), member.deviceStatusAt,
-                        member.deviceUnlockedAt, member.deviceMotion) : null;
+                        member.deviceUnlockedAt, member.deviceMotion, administrator ? null : member.wifiName) : null;
         var journeyState = showStored && (administrator || member.journeyEnabled) ? journeyState(member) : null;
         JourneyStatus journey = journeyState != null && now - journeyState.lastAt() <= 240_000
                 && (journeyState.stopped() || journeyState.inTrip())
