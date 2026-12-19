@@ -8,7 +8,7 @@ def amapSdk = providers.gradleProperty('tongxingAmapSdk').orNull
 def hosted = providers.gradleProperty('tongxingHosted').map { it.toBoolean() }.getOrElse(false)
 def preview = providers.gradleProperty('tongxingPreview').map { it.toBoolean() }.getOrElse(false)
 def appId = hosted ? 'app.tongxing.mobile.hosted' : 'app.tongxing.mobile'
-if (preview) appId += '.preview090'
+if (preview) appId += '.preview0100'
 def firebaseConfig = providers.gradleProperty('tongxingFirebaseConfig').orNull
 def firebase = firebaseConfig ? new groovy.json.JsonSlurper().parse(file(firebaseConfig)) : null
 def firebaseClient = firebase?.client?.find {
@@ -29,8 +29,8 @@ android {
         manifestPlaceholders = [appLabel: preview ? (hosted ? '同行 · 直连体验' : '同行 · 体验') : (hosted ? '同行 · 直连版' : '同行')]
         minSdk 26
         targetSdk 35
-        versionCode 32
-        versionName '0.9.0'
+        versionCode 33
+        versionName '0.10.0'
         if (firebase) {
             resValue 'string', 'google_app_id', firebaseClient.client_info.mobilesdk_app_id
             resValue 'string', 'google_api_key', firebaseClient.api_key[0].current_key

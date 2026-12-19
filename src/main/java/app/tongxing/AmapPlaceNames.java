@@ -70,28 +70,54 @@ final class AmapPlaceNames {
         JsonNode result = request("/v3/assistant/coordinate/convert", "locations=" + location + "&coordsys=gps");
         String converted = result.path("locations").asText("");
         if (!converted.matches("-?\\d+(\\.\\d+)?,-?\\d+(\\.\\d+)?")) return "";
-        return areaName(request("/v3/geocode/regeo", "location=" + converted + "&extensions=base"));
+        return areaName(request("/v3/geocode/regeo", "location=" + converted + "&extensions=all&radius=150&roadlevel=1"));
     }
 
     private JsonNode request(String path, String query) throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder(URI.create(BASE + path + "?key=" + key + "&" + query))
                 .timeout(TIMEOUT).GET().build();
         var reply = client.send(request, HttpResponse.BodyHandlers.ofString());
-        if (reply.statusCode() != 200 || reply.body().length() > 64 * 1024) return json.nullNode();
+        if (reply.statusCode() != 200 || reply.body().length() > 512 * 1024) return json.nullNode();
         var response = json.readTree(reply.body());
         return response != null && "1".equals(response.path("status").asText()) ? response : json.nullNode();
     }
 
     static String areaName(JsonNode result) {
-        var component = result.path("regeocode").path("addressComponent");
-        for (JsonNode option : new JsonNode[]{component.path("neighborhood").path("name"),
+        var geo = result.path("regeocode");
+        // Prefer the containing area over a nearby shop. AMap returns distance
+        // as either a JSON string or a number, and absent fields as empty arrays.
+        for (JsonNode aoi : geo.path("aois")) {
+            String name = aoi.path("name").asText("").strip();
+            if (aoi.path("distance").asDouble(-1) == 0 && valid(name)) return name;
+        }
+        var component = geo.path("addressComponent");
+        String neighborhood = component.path("neighborhood").path("name").asText("").strip();
+        if (valid(neighborhood)) return neighborhood;
+        double nearest = 81;
+        String candidate = "";
+        for (JsonNode poi : geo.path("pois")) {
+            double distance = poi.path("distance").asDouble(-1);
+            String name = poi.path("name").asText("").strip();
+            if (distance >= 0 && distance < nearest && valid(name)
+                    && (name.endsWith("公园") || name.endsWith("小区") || name.endsWith("广场")
+                        || name.endsWith("花园") || name.endsWith("大厦"))) {
+                nearest = distance;
+                candidate = name;
+            }
+        }
+        if (!candidate.isEmpty()) return candidate;
+        for (JsonNode option : new JsonNode[]{component.path("building").path("name"),
                 component.path("township"), component.path("district")}) {
             String label = option.asText("").strip();
-            if (!label.isEmpty() && label.length() <= 80 && label.codePoints().noneMatch(Character::isISOControl)) {
+            if (valid(label)) {
                 return label;
             }
         }
         return "";
+    }
+
+    private static boolean valid(String label) {
+        return !label.isBlank() && label.length() <= 80 && label.codePoints().noneMatch(Character::isISOControl);
     }
 
     @PreDestroy void shutdown() { worker.shutdownNow(); }

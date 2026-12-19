@@ -21,6 +21,8 @@ final class AmapMap implements NativeMap {
     private final AMap map;
     private final CoordinateConverter converter;
     private JSONObject latest;
+    private final java.util.Map<String,com.amap.api.maps.model.BitmapDescriptor> badges = new java.util.HashMap<>();
+    @Override public boolean loaded() { return ready; }
     private boolean ready;
     private boolean destroyed;
     private String mode = "";
@@ -78,31 +80,40 @@ final class AmapMap implements NativeMap {
         map.clear();
         boolean route = data.optBoolean("route");
         if (route) drawRoute(data, points);
+        boolean close = points.size() >= 2 && com.amap.api.maps.AMapUtils.calculateLineDistance(
+                points.get(0), points.get(points.size() - 1)) < 60;
         for (int i = 0; i < points.size(); i++) {
             if (route && i != 0 && i != points.size() - 1) continue;
             var point = raw.optJSONObject(i);
             boolean partner = point.optBoolean("partner");
             boolean past = point.optBoolean("past");
-            int color = partner ? 0xffa34b50 : 0xff17634b;
+            int color = partner ? 0xffd43b6b : 0xff5942ce;
             if (!route && point.optDouble("accuracy") > 0) {
                 map.addCircle(new CircleOptions().center(points.get(i)).radius(point.optDouble("accuracy"))
                         .strokeColor(color & 0x66ffffff).strokeWidth(2).fillColor(color & (past ? 0x10ffffff : 0x22ffffff)));
             }
+            boolean rose = route ? i != 0 : partner;
+            String glyph = route ? (i == 0 ? "起" : "终") : partner ? "TA" : "我";
+            int side = close ? (rose ? 1 : -1) : 0;
+            String key = glyph + side;
+            var badge = badges.computeIfAbsent(key, ignored -> BitmapDescriptorFactory.fromBitmap(
+                    MapBadge.make(view.getResources().getDisplayMetrics().density, glyph, rose, side)));
+            String description = (past ? "上次记录 · " : "") + "误差约 " + point.optInt("accuracy") + " 米";
             map.addMarker(new MarkerOptions().position(points.get(i)).title(point.optString("label"))
-                    .alpha(past ? .65f : 1f).icon(BitmapDescriptorFactory.defaultMarker(
-                            partner ? BitmapDescriptorFactory.HUE_ROSE : BitmapDescriptorFactory.HUE_GREEN)));
+                    .snippet(description).anchor(.5f, .95f).alpha(past ? .66f : 1f).icon(badge));
         }
         var highlight = data.optJSONObject("highlight");
         String nextHighlight = highlight == null ? "" : highlight.optString("id");
         String nextMode = data.optString("mode");
         boolean recenter = data.optBoolean("recenter");
         boolean changed = !nextMode.equals(mode);
-        boolean live = "live".equals(nextMode) || "partner".equals(nextMode);
+        boolean single = "partner".equals(nextMode) || "mine".equals(nextMode);
+        boolean live = "live".equals(nextMode) || single;
         var cameraPoints = points;
-        if ("partner".equals(nextMode)) {
+        if (single) {
             cameraPoints = new ArrayList<>();
             for (int i = 0; i < points.size(); i++) {
-                if (raw.optJSONObject(i).optBoolean("partner")) cameraPoints.add(points.get(i));
+                if (raw.optJSONObject(i).optBoolean("partner") == "partner".equals(nextMode)) cameraPoints.add(points.get(i));
             }
         }
         var padding = padding(data.optInt("top"), data.optInt("bottom"));
@@ -116,7 +127,7 @@ final class AmapMap implements NativeMap {
         } else if (!cameraPoints.isEmpty() && (changed || recenter
                 || (live && following && (cameraPoints.size() != lastPointCount || outsideViewport(cameraPoints, padding)
                         || canZoomIn(cameraPoints, padding))))) {
-            float zoom = "partner".equals(nextMode) || (live && cameraPoints.size() > 1) ? map.getMaxZoomLevel() : 16;
+            float zoom = single || (live && cameraPoints.size() > 1) ? map.getMaxZoomLevel() : 16;
             fit(cameraPoints, padding, zoom);
             mode = nextMode;
         } else if (cameraPoints.isEmpty()) {
@@ -160,7 +171,7 @@ final class AmapMap implements NativeMap {
         for (int i = 0; i < paths.length(); i++) {
             var path = paths.optJSONArray(i);
             map.addPolyline(new PolylineOptions().addAll(points.subList(path.optInt(0), path.optInt(1) + 1))
-                    .width(8).color(0xff17634b));
+                    .width(8).color(0xff5942ce));
         }
         var stops = data.optJSONArray("stops");
         for (int i = 0; i < stops.length(); i++) {
@@ -176,7 +187,7 @@ final class AmapMap implements NativeMap {
     private Padding padding(int top, int bottom) {
         int cap = Math.max(0, view.getHeight() * 2 / 5);
         float density = view.getResources().getDisplayMetrics().density;
-        return new Padding(Math.round(30 * density), Math.min(cap, Math.round((top + 26) * density)),
+        return new Padding(Math.round(49 * density), Math.min(cap, Math.round((top + 67) * density)),
                 Math.min(cap, Math.round((bottom + 22) * density)));
     }
 

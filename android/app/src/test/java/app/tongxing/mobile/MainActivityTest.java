@@ -36,6 +36,37 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, application = Application.class)
 public class MainActivityTest {
+    @Test public void unifiedConsentRespectsManualMapChoice() {
+        Api api = Api.get(RuntimeEnvironment.getApplication());
+        assertFalse(api.termsAccepted());
+        assertFalse(api.amapMapAllowed());
+        assertFalse(api.enhancedEvents());
+        api.acceptTerms();
+        assertTrue(api.amapMapAllowed());
+        assertFalse(api.enhancedEvents());
+        api.cacheEnhancedEvents(true);
+        assertTrue(api.enhancedEvents());
+        api.allowAmapMap(false);
+        api.acceptTerms();
+        assertFalse(api.amapMapAllowed());
+        assertNull(DeviceStatus.cleanName("<unknown ssid>"));
+        assertNull(DeviceStatus.cleanName("ab:cd:ef:12:34:56"));
+        assertEquals("客厅", DeviceStatus.cleanName("\"客厅\""));
+    }
+
+    @Test public void bootOrStickyRestartCannotOverridePausedSharing() {
+        var app = RuntimeEnvironment.getApplication();
+        var api = Api.get(app);
+        api.rememberLocationRunning();
+        api.withdrawSharing();
+        assertFalse(api.restoreLocationOnBoot());
+        var service = Robolectric.buildService(LocationSharing.class).create();
+        try {
+            assertEquals(android.app.Service.START_NOT_STICKY, service.get().onStartCommand(null, 0, 1));
+            assertFalse(LocationSharing.active());
+        } finally { service.destroy(); }
+    }
+
     @Test public void staleOrOfflineLocationsNeverClaimJustUpdated() {
         long now = System.currentTimeMillis();
         var partner = Api.json("sharing", true, "lastLocation",
@@ -262,6 +293,11 @@ public class MainActivityTest {
                 fields.get(0).setText("http://127.0.0.1:" + server.getPort());
                 fields.get(1).setText("Alice");
                 fields.get(2).setText("TestPassword123");
+                var choices = views(root, android.widget.CheckBox.class);
+                assertEquals(1, choices.size());
+                text(root, "登录").performClick();
+                assertNotNull(text(root, "请先阅读并勾选服务条款与隐私说明"));
+                choices.get(0).performClick();
                 text(root, "登录").performClick();
                 await(() -> views(root, TextView.class).stream()
                         .anyMatch(view -> view.getText().toString().contains("位置 刚刚更新 · 电量 81%")));
@@ -276,6 +312,8 @@ public class MainActivityTest {
                 assertNull(text(root, "定位检查"));
                 assertNull(text(root, "定位诊断"));
                 assertTrue(text(root, "今日足迹").isShown());
+                text(root, "看我").performClick();
+                assertEquals("mine", org.robolectric.util.ReflectionHelpers.<JSONObject>getField(activity, "mapData").optString("mode"));
                 text(root, "Bob").performClick();
                 var focused = org.robolectric.util.ReflectionHelpers.<JSONObject>getField(activity, "mapData");
                 assertEquals("partner", focused.optString("mode"));
@@ -324,6 +362,8 @@ public class MainActivityTest {
                 text(root, "设置").performClick();
                 assertNotNull(text(root, "权限与共享"));
                 assertNotNull(text(root, "帮助与诊断"));
+                assertNull(text(root, "动态里的地名与 Wi-Fi"));
+                assertNotNull(text(root, "服务条款与隐私说明"));
                 text(root, "定位诊断").performClick();
                 var diagnostics = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
                 assertTrue(diagnostics.isShowing());
@@ -475,6 +515,8 @@ public class MainActivityTest {
                 service.onStartCommand(new Intent().putExtra(LocationSharing.KEY, "batch"), 0, 1);
                 long start = SystemClock.elapsedRealtime();
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(100));
+                assertTrue(LocationSharing.diagnostics().contains("本次信号重试  "));
+                assertFalse(LocationSharing.diagnostics().contains("本次信号重试  0 次"));
                 long wall = System.currentTimeMillis();
                 var burst = new ArrayList<Location>();
                 for (int i = 1; i <= 10; i++) {
@@ -539,8 +581,17 @@ public class MainActivityTest {
                     started.set(service);
                     return true;
                 });
-                assertEquals(key, started.get().getStringExtra(LocationSharing.KEY));
-                assertEquals(List.of("GET"), new ArrayList<>(sharingMethods));
+                assertEquals(LocationSharing.CONNECT, started.get().getAction());
+                assertNull(started.get().getStringExtra(LocationSharing.PAIR));
+                var foreground = Robolectric.buildService(LocationSharing.class).create();
+                try {
+                    foreground.get().onStartCommand(started.get(), 0, 1);
+                    controller.pause().stop();
+                    foreground.get().onTaskRemoved(new Intent());
+                    await(LocationSharing::running);
+                    assertEquals(key, org.robolectric.util.ReflectionHelpers.<String>getField(foreground.get(), "shareKey"));
+                    assertEquals(List.of("GET"), new ArrayList<>(sharingMethods));
+                } finally { foreground.destroy(); }
             }
             active.set(false);
             Api.get(app).withdrawSharing();
@@ -590,12 +641,19 @@ public class MainActivityTest {
                 shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION);
                 activity.onRequestPermissionsResult(11, new String[]{Manifest.permission.ACCESS_FINE_LOCATION},
                         new int[]{android.content.pm.PackageManager.PERMISSION_GRANTED});
-                await(() -> startBody.get() != null);
-                assertEquals(pair, new JSONObject(startBody.get()).getString("pairId"));
+                var start = new AtomicReference<Intent>();
                 await(() -> {
-                    Intent started = shadowOf(app).getNextStartedService();
-                    return started != null && key.equals(started.getStringExtra(LocationSharing.KEY));
+                    start.set(shadowOf(app).getNextStartedService());
+                    return start.get() != null && LocationSharing.CONNECT.equals(start.get().getAction());
                 });
+                assertEquals(pair, start.get().getStringExtra(LocationSharing.PAIR));
+                var foreground = Robolectric.buildService(LocationSharing.class).create();
+                try {
+                    foreground.get().onStartCommand(start.get(), 0, 1);
+                    await(LocationSharing::running);
+                    assertEquals(pair, new JSONObject(startBody.get()).getString("pairId"));
+                    assertEquals(key, org.robolectric.util.ReflectionHelpers.<String>getField(foreground.get(), "shareKey"));
+                } finally { foreground.destroy(); }
                 assertNull(text(root, "开始共享"));
             }
         }

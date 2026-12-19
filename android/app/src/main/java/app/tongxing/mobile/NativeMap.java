@@ -5,6 +5,7 @@ import org.json.JSONObject;
 
 interface NativeMap {
     View view();
+    default boolean loaded() { return true; }
     void update(JSONObject data);
     void resume();
     void pause();

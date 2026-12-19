@@ -78,7 +78,15 @@ final class Api {
         }
     }
 
-    boolean amapMapAllowed() { return preferences.getBoolean("amap-map-allowed", false); }
+    void acceptTerms() { setAccountPreference("terms-v2:", true); }
+    boolean termsAccepted() { return accountPreference("terms-v2:"); }
+    boolean enhancedEvents() { return termsAccepted() && accountPreference("enhanced-events:"); }
+    void cacheEnhancedEvents(boolean allowed) { setAccountPreference("enhanced-events:", allowed); }
+    void forgetRunning() { setAccountPreference("restore-location:", false); }
+
+    boolean amapMapAllowed() {
+        return termsAccepted() && preferences.getBoolean("amap-map-allowed", true);
+    }
 
     void allowAmapMap(boolean allowed) {
         preferences.edit().putBoolean("amap-map-allowed", allowed).apply();
@@ -145,6 +153,7 @@ final class Api {
     boolean sharingNeedsReview() { return accountPreference("review-sharing:"); }
 
     void withdrawSharing() {
+        forgetRunning();
         String account = accountKey();
         preferences.edit().remove("sharing-setup:" + account).remove("unified-consent:" + account)
                 .putBoolean("review-sharing:" + account, true).remove("legacy-review:" + account)
@@ -191,6 +200,7 @@ final class Api {
 
     // Detach the old credentials immediately, even while a network request holds the API lock.
     Api beginLogout() {
+        forgetRunning();
         synchronized (sessionLock) {
             Api previous = new Api(preferences, base, cookie, username, sessionVersion);
             preferences.edit().putBoolean(pauseKey(base, username), true)

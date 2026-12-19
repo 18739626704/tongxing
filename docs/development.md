@@ -66,11 +66,15 @@ cd android
 ## 发布版本
 同步更新根目录 `pom.xml` 的服务端版本，以及 `android/app/build.gradle` 的 `versionName` 和 `versionCode`。主分支构建通过后，在 GitHub Releases 对应版本上传标准和直连 APK、服务端 JAR 和 `SHA256SUMS`。签名 APK 和校验文件统一放在 Release 附件中。签名密钥始终保留在发布者自己的环境。
 
-### 0.9.0 共存体验版
+### 0.10.0 验证要点
 
-在 android 目录运行 `./gradlew -PtongxingPreview=true assembleRelease`，直连构建另加 `-PtongxingHosted=true`。两个包名分别为 `app.tongxing.mobile.preview090` 和 `app.tongxing.mobile.hosted.preview090`。包名、签名指纹与高德 Key 要分别核对。发行说明见 [preview.md](preview.md)。
+在两台知情同意的测试手机上分别核对首次登录、重新登录、关闭高德后重启、同点位双标记、弱网重连、共享通知暂停、任务卡划掉以及系统停止。锁屏静置两小时再出门，记录首点延迟、最大点间隔、队列清空时间和耗电。分别测试仅断网络、关闭系统定位以及地下无卫星信号。观察「定位诊断」的有效点、上传及进程退出时间。无采样时不应画出虚假路段。退出或解绑后不得继续上报。服务端通过 mapConfig.wifiNamesAvailable 声明支持名称动态，旧服务器继续只显示网络类型。
 
-本次在主分支通过验证的提交上创建 `publish/0.9.0` 分支触发独立预发布流程。流水线临时产生签名，只适用于本次共存体验，私钥不归档，无法用于后续覆盖安装。正式发布须使用长期妥善保管的密钥。预发布不会替换稳定版，也不会更新服务器。
+### 0.10.0 共存体验版
+
+在 android 目录运行 `./gradlew -PtongxingPreview=true assembleRelease`，直连构建另加 `-PtongxingHosted=true`。两个包名分别为 `app.tongxing.mobile.preview0100` 和 `app.tongxing.mobile.hosted.preview0100`。包名、签名指纹与高德 Key 要分别核对。发行说明见 [preview.md](preview.md)。
+
+本次在主分支通过验证的提交上创建 `publish/0.10.0` 分支触发独立预发布流程。流水线临时产生签名，只适用于本次共存体验，私钥不归档，无法用于后续覆盖安装。正式发布须使用长期妥善保管的密钥。预发布不会替换稳定版，也不会更新服务器。
 
 ### 轨迹回归检查
 

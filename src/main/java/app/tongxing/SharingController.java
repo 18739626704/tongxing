@@ -28,7 +28,8 @@ class SharingController {
                    @NotNull Long recordedAt, @Min(0) @Max(1500) Integer screenMinutes,
                    @Pattern(regexp = "[0-9]{4}-[0-9]{2}-[0-9]{2}") String screenDate,
                    @Size(max = 80) String deviceModel,
-                   @Pattern(regexp = "WIFI|MOBILE|ETHERNET|VPN|OTHER|OFFLINE") String networkType, @Positive Long unlockedAt, Boolean amapPlaceNames) {}
+                   @Pattern(regexp = "WIFI|MOBILE|ETHERNET|VPN|OTHER|OFFLINE") String networkType, @Positive Long unlockedAt, Boolean amapPlaceNames,
+                   Boolean shareWifiName, String wifiName, Boolean useSavedNames) {}
     record Point(double latitude, double longitude, double accuracy, int battery, boolean charging, long recordedAt) {}
     record Status(String displayName, boolean sharing, Point lastLocation, Integer screenMinutes, String screenDate,
                   boolean usageEnabled, boolean appUsageEnabled, boolean deviceStatusEnabled, DeviceStatus device,
@@ -37,13 +38,13 @@ class SharingController {
     enum ScreenState { OFF, LOCKED, UNLOCKED }
     record ScreenStatus(ScreenState state, long updatedAt) {}
     record ScreenReport(@NotNull UUID shareKey, @NotNull ScreenState state) {}
-    record DeviceStatus(String model, String network, long updatedAt, Long unlockedAt, String motion) {}
+    record DeviceStatus(String model, String network, long updatedAt, Long unlockedAt, String motion, String wifiName) {}
     record AppDuration(@NotBlank @Size(max = 80) String name, @NotNull @Min(1) @Max(90_000) Integer seconds) {}
     record AppUsageReport(@NotNull UUID shareKey, @NotNull java.time.LocalDate date, @NotNull Long recordedAt,
                           @NotNull @Size(max = 200) List<@NotNull @Valid AppDuration> apps) {}
     record AppUsageSnapshot(String date, long recordedAt, List<AppDuration> apps) {}
     record Overview(Status self, Status partner, long serverTime, String pairId, MapConfig mapConfig) {}
-    record MapConfig(String amapAndroidKey, boolean placeNamesAvailable) {}
+    record MapConfig(String amapAndroidKey, boolean placeNamesAvailable, boolean wifiNamesAvailable) {}
     record ShareState(String shareKey) {}
     record InviteCode(String code, long expiresAt) {}
 

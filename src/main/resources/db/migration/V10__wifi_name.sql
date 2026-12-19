@@ -1,0 +1,1 @@
+ALTER TABLE member ADD COLUMN wifi_name VARCHAR(64);

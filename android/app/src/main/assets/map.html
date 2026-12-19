@@ -7,48 +7,63 @@
   <link rel="stylesheet" href="leaflet.css">
   <style>
     html,body,#map { margin:0; width:100%; height:100%; }
-    #map { background-color:#eaf2e9; background-image:linear-gradient(#dce8de 1px,transparent 1px),linear-gradient(90deg,#dce8de 1px,transparent 1px); background-size:30px 30px; }
+    #map { background-color:#f1f2fc; background-image:linear-gradient(#e7e7f7 1px,transparent 1px),linear-gradient(90deg,#e7e7f7 1px,transparent 1px); background-size:30px 30px; }
     .leaflet-container { font-family:sans-serif; }
     .leaflet-control-zoom { border:0 !important; border-radius:14px; overflow:hidden; box-shadow:0 3px 12px #183c2a24; }
-    .leaflet-control-zoom a { color:#21463a; width:36px; height:36px; }
-    .leaflet-tooltip { padding:4px 9px; color:#21463a; border:1px solid #ffffff;
+    .leaflet-control-zoom a { color:#292745; width:36px; height:36px; }
+    .leaflet-tooltip { padding:4px 9px; color:#292745; border:1px solid #ffffff;
       border-radius:10px; font-weight:600; box-shadow:0 2px 8px #183c2a29; background:#fffdf9; }
-    .location-pin { box-sizing:border-box; border:3px solid #fffdf9; border-radius:50%;
-      background:#17634b; box-shadow:0 2px 7px #183c2a51; }
-    .location-pin.partner { background:#a34b50; }
+    .location-pin { --tint:#5942ce; --shift:0px; }
+    .location-pin.partner { --tint:#d43b6b; }
+    .location-pin.apart { --shift:-23px; }
+    .location-pin.partner.apart { --shift:23px; }
+    .location-pin b { display:grid; place-items:center; width:38px; height:38px;
+      border:3px solid white; border-radius:50%; background:var(--tint); color:white;
+      font:700 17px/1 sans-serif; box-shadow:0 4px 10px #21155444; transform:translateX(var(--shift)); }
+    .location-pin:before {content:''; position:absolute; inset:18px 0 0; width:44px;height:38px;
+      background:white; clip-path:polygon(calc(30% + var(--shift)) 20%,calc(70% + var(--shift)) 20%,50% 100%); }
+    .location-pin:after {content:''; position:absolute; bottom:-3px;left:19px;width:6px;height:6px;
+      border-radius:50%;background:var(--tint); }
     .location-pin.past { opacity:.68; }
-    .leaflet-control-attribution a { color:#17634b; }
-    .map-status { background:#fffdf9; padding:6px 9px; border-radius:10px; color:#21463a; }
-    .map-status button { color:#17634b; background:none; border:0; padding:8px; font-weight:600; }
+    .leaflet-tooltip {max-width:125px;overflow:hidden;text-overflow:ellipsis}
+    .map-status.loading:before {content:"";display:inline-block;border:2px solid #dedaf9;border-top-color:#5942ce;
+      border-radius:50%;width:12px;height:12px;margin-right:6px;animation:spin 1s linear infinite}
+    @keyframes spin {to{transform:rotate(360deg)}}
+    @media (prefers-reduced-motion:reduce) {.map-status.loading:before {animation:none}}
+    .leaflet-control-attribution a { color:#5942ce; }
+    .map-status { background:#fffdf9; padding:6px 9px; border-radius:10px; color:#292745; }
+    .map-status button { color:#5942ce; background:none; border:0; padding:8px; font-weight:600; }
   </style>
 </head>
 <body>
 <div id="map" aria-label="位置和轨迹地图"></div>
 <script src="leaflet.js"></script>
 <script>
-  const map = L.map('map', {zoomControl:false, attributionControl:false, minZoom:0, maxZoom:19}).setView([20, 0], 2);
+  const map = L.map('map', {zoomControl:false, attributionControl:false, minZoom:0, maxZoom:19}).setView([34.75, 113.63], 4);
   L.control.zoom({position:"topright"}).addTo(map);
   const overlays = L.layerGroup().addTo(map);
   L.control.attribution({position:'topleft', prefix:false}).addTo(map);
-  const status = L.control({position:'topleft'});
+  const tileStatus = L.control({position:'topleft'});
   let statusPanel;
-  status.onAdd = () => {
+  tileStatus.onAdd = () => {
     statusPanel = L.DomUtil.create('div', 'map-status');
     statusPanel.hidden = true;
     statusPanel.setAttribute('role', 'status');
-    statusPanel.append(document.createTextNode('街道底图加载失败。'));
+    statusPanel.innerHTML = '<span>正在加载街道…</span>';
+    statusPanel.classList.add('loading');
+    statusPanel.hidden = false;
     const retry = document.createElement('button');
+    retry.hidden = true;
     retry.type = 'button';
     retry.textContent = '重试';
     retry.addEventListener('click', () => {
-      statusPanel.hidden = true;
-      streets.redraw();
+      retryTiles();
     });
     statusPanel.append(retry);
     L.DomEvent.disableClickPropagation(statusPanel);
     return statusPanel;
   };
-  status.addTo(map);
+  tileStatus.addTo(map);
 
   const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxNativeZoom:19,
@@ -56,6 +71,26 @@
     updateWhenIdle:true,
     keepBuffer:1
   });
+  let retries = 0;
+  let retryTimer;
+  function retryTiles() {
+    clearTimeout(retryTimer);
+    map.invalidateSize();
+    statusPanel.classList.add('loading');
+    statusPanel.querySelector('span').textContent = '正在加载街道…';
+    statusPanel.querySelector('button').hidden = true;
+    streets.redraw();
+  }
+  function unavailable() {
+    statusPanel.classList.remove('loading');
+    statusPanel.hidden = false;
+    statusPanel.querySelector('span').textContent = '底图暂不可用，仍可看位置';
+    statusPanel.querySelector('button').hidden = false;
+    clearTimeout(retryTimer);
+    if (retries < 2) retryTimer = setTimeout(retryTiles, ++retries * 4000);
+  }
+  window.addEventListener('online', () => { if (!statusPanel.hidden) { retries = 0; retryTiles(); } });
+  window.addEventListener('resize', () => map.invalidateSize());
   let loadedTiles = 0;
   let failedTiles = 0;
   let tileTimeout;
@@ -63,16 +98,18 @@
     loadedTiles = 0;
     failedTiles = 0;
     clearTimeout(tileTimeout);
-    tileTimeout = setTimeout(() => { if (!loadedTiles) statusPanel.hidden = false; }, 8000);
+    tileTimeout = setTimeout(() => { if (!loadedTiles) unavailable(); }, 8000);
   });
   streets.on('tileload', () => {
     loadedTiles++;
+    retries = 0; clearTimeout(retryTimer);
     statusPanel.hidden = true;
   });
   streets.on('tileerror', () => { failedTiles++; });
   streets.on('load', () => {
     clearTimeout(tileTimeout);
-    statusPanel.hidden = loadedTiles > 0 || failedTiles === 0;
+    if (!loadedTiles && failedTiles > 0) unavailable();
+    else statusPanel.hidden = true;
   });
   streets.addTo(map);
   let lastMode = '';
@@ -93,7 +130,7 @@
 
   function cameraPadding(data) {
     const cap = map.getSize().y / 2.5;
-    return [[30, Math.min(cap, (data.top || 8) + 26)], [30, Math.min(cap, (data.bottom || 28) + 22)]];
+    return [[49, Math.min(cap, (data.top || 8) + 76)], [49, Math.min(cap, (data.bottom || 28) + 22)]];
   }
 
   function outsideViewport(points, padding) {
@@ -114,7 +151,7 @@
   window.updateMap = function(data) {
     for (const corner of document.querySelectorAll('.leaflet-top')) corner.style.top = (data.top || 0) + 'px';
     overlays.clearLayers();
-    const live = data.mode === 'live' || data.mode === 'partner';
+    const live = data.mode === 'live' || data.mode === 'partner' || data.mode === 'mine';
     const source = data.points.map(point => [point.latitude, point.longitude]);
     const points = live ? wrapPoints(source) : source;
     if (data.route) {
@@ -122,31 +159,34 @@
         const path = points.slice(first, last + 1);
         if (path.length < 2) continue;
         L.polyline(path, {color:'#ffffff', opacity:.9, weight:7}).addTo(overlays);
-        L.polyline(path, {color:'#17634b', weight:4}).addTo(overlays);
+        L.polyline(path, {color:'#5942ce', weight:4}).addTo(overlays);
       }
       for (const index of data.stops) {
         if (index <= 0 || index >= points.length - 1) continue;
-        L.circleMarker(points[index], {radius:6, color:'#ffffff', weight:2, fillColor:'#17634b', fillOpacity:1})
+        L.circleMarker(points[index], {radius:6, color:'#ffffff', weight:2, fillColor:'#5942ce', fillOpacity:1})
           .bindTooltip('停留区域').addTo(overlays);
       }
     }
 
     data.points.forEach((point, index) => {
       if (data.route && index !== 0 && index !== points.length - 1) return;
-      const color = point.partner ? '#a34b50' : '#17634b';
+      const color = point.partner ? '#d43b6b' : '#5942ce';
       if (!data.route && point.accuracy > 0) {
         L.circle(points[index], {radius:point.accuracy, color, weight:1.5, opacity:.42, fillOpacity:.08,
           dashArray:point.past ? '4 5' : null, interactive:false}).addTo(overlays);
       }
-      const size = data.route ? 15 : 20;
-      const icon = L.divIcon({className:'location-pin' + (point.partner ? ' partner' : '') + (point.past ? ' past' : ''),
-        iconSize:[size, size], iconAnchor:[size / 2, size / 2]});
-      const marker = L.marker(points[index], {icon, alt:point.label || '位置'}).addTo(overlays);
+      const rose = data.route ? index !== 0 : point.partner;
+      const glyph = data.route ? (index ? '终' : '起') : rose ? 'TA' : '我';
+      const overlap = points.length > 1 && map.distance(points[0],points[points.length-1]) < 60;
+      const icon = L.divIcon({className:'location-pin' + (rose ? ' partner' : '') + (point.past ? ' past' : '')
+        + (overlap ? ' apart' : ''), html:'<b>' + glyph + '</b>', iconSize:[44,55], iconAnchor:[22,55]});
+      const marker = L.marker(points[index], {icon, title:point.label || '位置'}).addTo(overlays);
       const label = document.createElement('span');
       label.textContent = point.label;
-      const overlap = live && points.length === 2 && map.distance(points[0], points[1]) < 35;
-      marker.bindTooltip(label, {direction:overlap ? (point.partner ? 'right' : 'left') : 'top',
-        permanent:true, offset:overlap ? [point.partner ? 8 : -8, -8] : [0,-6]});
+      marker.bindTooltip(label, {direction:'top', permanent:!overlap, offset:[0,-57]});
+      const detail = document.createElement('strong');
+      detail.textContent = (point.past ? '上次记录 · ' : '') + point.label + ' · 误差约 ' + Math.round(point.accuracy || 0) + ' 米';
+      marker.bindPopup(detail, {offset:[0,-48], closeButton:false});
     });
 
     const highlight = data.highlight;
@@ -170,12 +210,13 @@
     if (modeChanged || data.recenter) following = true;
     const padding = cameraPadding(data);
     const cameraPoints = data.mode === 'partner'
-      ? points.filter((_, index) => data.points[index].partner) : points;
+      ? points.filter((_, index) => data.points[index].partner)
+      : data.mode === 'mine' ? points.filter((_, index) => !data.points[index].partner) : points;
     if ((focus && (lastHighlight !== highlight.id || data.recenter)) ||
         (!focus && cameraPoints.length && (!pointsShown || modeChanged || data.recenter ||
           (live && following && (cameraPoints.length !== count || outsideViewport(cameraPoints, padding)
             || canZoomIn(cameraPoints, padding)))))) {
-      const maxZoom = focus ? 17 : data.mode === 'partner' || (live && cameraPoints.length > 1) ? 19 : 16;
+      const maxZoom = focus ? 17 : data.mode === 'partner' || data.mode === 'mine' || (live && cameraPoints.length > 1) ? 19 : 16;
       fitting = true;
       try {
         map.fitBounds(focus ? selected : cameraPoints, {paddingTopLeft:padding[0], paddingBottomRight:padding[1],
