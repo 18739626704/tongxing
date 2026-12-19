@@ -403,6 +403,7 @@ public final class LocationSharing extends Service implements LocationListener {
                 main.post(pollFeed);
             }
             subscribe();
+            requestFreshFix();
             checkProviders();
             upload();
         } catch (RuntimeException error) {
@@ -491,6 +492,7 @@ public final class LocationSharing extends Service implements LocationListener {
     @Override public void onProviderEnabled(String provider) {
         if (shareKey == null) return;
         recoveryUntil = SystemClock.elapsedRealtime() + 30_000;
+        requestFreshFix();
         main.removeCallbacks(retryProviders);
         main.post(retryProviders);
     }
@@ -633,6 +635,7 @@ public final class LocationSharing extends Service implements LocationListener {
                     return;
                 }
                 if (status == 401 || status == 409) {
+                    if (sharingAccount.equals(Api.get(this).accountKey())) Api.get(this).forgetRunning();
                     discardPositions();
                     stopSelf();
                     return;
@@ -661,7 +664,7 @@ public final class LocationSharing extends Service implements LocationListener {
         sample.remove("wifiName");
         sample.remove("amapPlaceNames");
         if (api.amapMapAllowed()) sample.put("amapPlaceNames", true);
-        if (api.termsAccepted()) sample.put("useSavedNames", true);
+        if (api.enhancedEvents()) sample.put("useSavedNames", true);
         sample.remove("unlockedAt");
         sample.remove("deviceModel");
         sample.remove("networkType");
@@ -673,7 +676,7 @@ public final class LocationSharing extends Service implements LocationListener {
         try {
             if (System.currentTimeMillis() - sample.optLong("recordedAt") > 30_000) return;
             DeviceStatus.append(this, sample);
-            if (api.shareWifi() && "WIFI".equals(sample.optString("networkType"))) {
+            if (api.enhancedEvents() && "WIFI".equals(sample.optString("networkType"))) {
                 String name = DeviceStatus.currentWifi(this);
                 if (name != null) {
                     sample.put("shareWifiName", true);

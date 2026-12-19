@@ -107,7 +107,6 @@ public final class MainActivity extends ComponentActivity {
     private boolean permissionPromptShown;
     private TextView permissionsChip;
     private AlertDialog permissionDialog;
-    private AlertDialog mapPrivacyDialog;
     private LinearLayout permissionRows;
     private TextView partnerAvatar;
     private TextView partnerDeviceLine;
@@ -212,7 +211,6 @@ public final class MainActivity extends ComponentActivity {
         if (sosFixRequest != null) sosFixRequest.cancel();
         main.removeCallbacksAndMessages(null);
         executor.shutdownNow();
-        if (mapPrivacyDialog != null) mapPrivacyDialog.dismiss();
         if (permissionDialog != null) permissionDialog.dismiss();
         if (diagnosticsDialog != null) diagnosticsDialog.dismiss();
         disposeMap();
@@ -311,7 +309,7 @@ public final class MainActivity extends ComponentActivity {
             Button item = button(nav, names[index], false, () -> {
                 if (busy && page != 2) return;
                 if (page == tab) {
-                    if (page == 0 && sosPoint == null) {
+                    if (page == 0 && sosPoint == null && overview != null) {
                         partnerFocus = myFocus = false;
                         updateOverview(true);
                     } else if (page == 1 && daysBack > 0) changeRoute(partnerRoute, 0);
@@ -724,6 +722,12 @@ public final class MainActivity extends ComponentActivity {
         button.setBackground(ripple(Color.WHITE, 21));
         button.setElevation(dp(3));
         button.setPadding(dp(8), 0, dp(8), 0);
+        if (getResources().getConfiguration().screenWidthDp < 350 && (symbol == 11 || symbol == 12)) {
+            button.setContentDescription(title);
+            button.setText("");
+            size.width = dp(46);
+            button.setPadding(dp(11), 0, dp(11), 0);
+        }
         button.setCompoundDrawables(icon(symbol, ACCENT), null, null, null);
         button.setCompoundDrawablePadding(dp(3));
         fitButton(button, 13);
@@ -930,22 +934,7 @@ public final class MainActivity extends ComponentActivity {
             setAmapAllowed(true);
             return;
         }
-        // Sessions made before unified terms only reach this path on a manual request.
-        if (mapPrivacyDialog != null || !amapConfigured()) return;
-        mapPrivacyDialog = new AlertDialog.Builder(this).setTitle("高德地图隐私确认")
-                .setMessage("高德 SDK 用于显示地图，会按其隐私政策处理设备、网络和位置相关信息。"
-                        + "同意后自动使用高德底图，可在设置中随时停用。此选择与向伴侣共享位置独立。")
-                .setNeutralButton("高德隐私政策", null)
-                .setPositiveButton("重新登录", (dialog, which) -> logout())
-                .setNegativeButton("使用默认地图", (dialog, which) -> setAmapAllowed(false))
-                .create();
-        mapPrivacyDialog.setOnCancelListener(dialog -> api.allowAmapMap(false));
-        mapPrivacyDialog.setOnDismissListener(dialog -> {
-            mapPrivacyDialog = null;
-            if (!isFinishing() && !isDestroyed()) checkSetup();
-        });
-        mapPrivacyDialog.show();
-        mapPrivacyDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> showAmapPrivacy());
+        android.widget.Toast.makeText(this, "请重新登录以阅读新版服务条款", android.widget.Toast.LENGTH_LONG).show();
     }
 
     private void setAmapAllowed(boolean allowed) {
@@ -1921,7 +1910,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void checkSetup() {
-        if (!resumed || isFinishing() || !authenticated || overview == null || mapPrivacyDialog != null) return;
+        if (!resumed || isFinishing() || !authenticated || overview == null) return;
         if (permissionPromptShown || currentPair().isEmpty() || api.sharingNeedsReview()) return;
         if (!hasLocationPermission() || !systemLocationEnabled()) showPermissions();
     }
@@ -2039,7 +2028,7 @@ public final class MainActivity extends ComponentActivity {
             String previousPair = currentPair();
             overview = state.overview;
             JSONObject capabilities = overview.optJSONObject("mapConfig");
-            api.cacheWifiSupport(capabilities != null && capabilities.optBoolean("wifiNamesAvailable"));
+            api.cacheEnhancedEvents(capabilities != null && capabilities.optBoolean("wifiNamesAvailable"));
             overviewAt = state.receivedAt;
             offline = false;
             if (!previousPair.equals(currentPair())) {
@@ -2066,7 +2055,7 @@ public final class MainActivity extends ComponentActivity {
             LiveWidget.update(this, overview);
             updateOverview(recenter);
             maybeResumeSharing();
-            if (mapPrivacyDialog == null) checkSetup();
+            checkSetup();
             updatePermissionChip();
             if (page == 1) {
                 var partner = overview.optJSONObject("partner");
@@ -2548,7 +2537,6 @@ public final class MainActivity extends ComponentActivity {
         daysBack = 0;
         displayedRoute = null;
         displayedParts = java.util.List.of();
-        if (mapPrivacyDialog != null) mapPrivacyDialog.dismiss();
         LiveWidget.update(this, null);
         CompanionNotifications.cancel(this);
         feedCache = null;

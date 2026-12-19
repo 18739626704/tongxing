@@ -80,8 +80,8 @@ final class Api {
 
     void acceptTerms() { setAccountPreference("terms-v2:", true); }
     boolean termsAccepted() { return accountPreference("terms-v2:"); }
-    boolean shareWifi() { return termsAccepted() && accountPreference("wifi-supported:"); }
-    void cacheWifiSupport(boolean allowed) { setAccountPreference("wifi-supported:", allowed); }
+    boolean enhancedEvents() { return termsAccepted() && accountPreference("enhanced-events:"); }
+    void cacheEnhancedEvents(boolean allowed) { setAccountPreference("enhanced-events:", allowed); }
     void forgetRunning() { setAccountPreference("restore-location:", false); }
 
     boolean amapMapAllowed() {

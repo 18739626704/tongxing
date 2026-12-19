@@ -40,18 +40,31 @@ public class MainActivityTest {
         Api api = Api.get(RuntimeEnvironment.getApplication());
         assertFalse(api.termsAccepted());
         assertFalse(api.amapMapAllowed());
-        assertFalse(api.shareWifi());
+        assertFalse(api.enhancedEvents());
         api.acceptTerms();
         assertTrue(api.amapMapAllowed());
-        assertFalse(api.shareWifi());
-        api.cacheWifiSupport(true);
-        assertTrue(api.shareWifi());
+        assertFalse(api.enhancedEvents());
+        api.cacheEnhancedEvents(true);
+        assertTrue(api.enhancedEvents());
         api.allowAmapMap(false);
         api.acceptTerms();
         assertFalse(api.amapMapAllowed());
         assertNull(DeviceStatus.cleanName("<unknown ssid>"));
         assertNull(DeviceStatus.cleanName("ab:cd:ef:12:34:56"));
         assertEquals("客厅", DeviceStatus.cleanName("\"客厅\""));
+    }
+
+    @Test public void bootOrStickyRestartCannotOverridePausedSharing() {
+        var app = RuntimeEnvironment.getApplication();
+        var api = Api.get(app);
+        api.rememberLocationRunning();
+        api.withdrawSharing();
+        assertFalse(api.restoreLocationOnBoot());
+        var service = Robolectric.buildService(LocationSharing.class).create();
+        try {
+            assertEquals(android.app.Service.START_NOT_STICKY, service.get().onStartCommand(null, 0, 1));
+            assertFalse(LocationSharing.active());
+        } finally { service.destroy(); }
     }
 
     @Test public void staleOrOfflineLocationsNeverClaimJustUpdated() {
@@ -349,6 +362,8 @@ public class MainActivityTest {
                 text(root, "设置").performClick();
                 assertNotNull(text(root, "权限与共享"));
                 assertNotNull(text(root, "帮助与诊断"));
+                assertNull(text(root, "动态里的地名与 Wi-Fi"));
+                assertNotNull(text(root, "服务条款与隐私说明"));
                 text(root, "定位诊断").performClick();
                 var diagnostics = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
                 assertTrue(diagnostics.isShowing());
@@ -500,6 +515,8 @@ public class MainActivityTest {
                 service.onStartCommand(new Intent().putExtra(LocationSharing.KEY, "batch"), 0, 1);
                 long start = SystemClock.elapsedRealtime();
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(100));
+                assertTrue(LocationSharing.diagnostics().contains("本次信号重试  "));
+                assertFalse(LocationSharing.diagnostics().contains("本次信号重试  0 次"));
                 long wall = System.currentTimeMillis();
                 var burst = new ArrayList<Location>();
                 for (int i = 1; i <= 10; i++) {

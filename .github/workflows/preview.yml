@@ -1,7 +1,7 @@
 name: Coexisting Android preview
 on:
   push:
-    branches: ['publish/0.9.0']
+    branches: ['publish/0.10.0']
 permissions:
   contents: read
 jobs:
@@ -26,14 +26,14 @@ jobs:
           keytool -genkeypair -keystore "$RUNNER_TEMP/preview.p12" -storepass:env PREVIEW_PASSWORD -alias preview -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Tongxing Preview"
           mkdir dist
           mvn --batch-mode verify
-          cp target/tongxing-server-0.9.0.jar dist/
+          cp target/tongxing-server-0.10.0.jar dist/
           cd android
           for hosted in false true; do
             name=tongxing
             if [ "$hosted" = true ]; then name=tongxing-hosted; fi
             ./gradlew -PtongxingPreview=true -PtongxingHosted="$hosted" assembleRelease
             zipalign -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
-            file="../dist/$name-0.9.0.apk"
+            file="../dist/$name-0.10.0.apk"
             apksigner sign --ks "$RUNNER_TEMP/preview.p12" --ks-pass env:PREVIEW_PASSWORD --out "$file" "$RUNNER_TEMP/aligned.apk"
             apksigner verify --verbose --print-certs "$file"
           done
@@ -65,4 +65,4 @@ jobs:
         run: |
           set -eu
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          gh release create v0.9.0-preview --prerelease --target "$GITHUB_SHA" --title "同行 0.9.0 · 自动共享与双人足迹" --notes-file docs/preview.md dist/*.apk dist/*.jar dist/SHA256SUMS
+          gh release create v0.10.0-preview --prerelease --target "$GITHUB_SHA" --title "同行 0.10.0 · 双人地图、锁屏定位与统一登录" --notes-file docs/preview.md dist/*.apk dist/*.jar dist/SHA256SUMS
