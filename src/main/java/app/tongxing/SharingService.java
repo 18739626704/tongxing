@@ -206,7 +206,7 @@ class SharingService {
                     reading.screenDate(), reading.screenDate(), reading.screenMinutes());
         }
         if (now - sample.recordedAt <= 120_000) {
-            if (self.journeyEnabled) recordJourney(self, sample, Boolean.TRUE.equals(reading.amapPlaceNames()));
+            if (self.journeyEnabled) recordJourney(self, sample, Boolean.TRUE.equals(reading.amapPlaceNames()), Boolean.TRUE.equals(reading.useSavedNames()));
             places.recordArrivals(self.pairId, self.id, sample,
                     name -> addEvent(self, "PLACE_ARRIVAL", "到达 " + name, sample.recordedAt));
         }
@@ -644,7 +644,7 @@ class SharingService {
         }
     }
 
-    private void recordJourney(Member self, PositionSample sample, boolean namePlaces) {
+    private void recordJourney(Member self, PositionSample sample, boolean namePlaces, boolean useSavedNames) {
         JourneyDetector.State state = journeyState(self);
         var fix = new JourneyDetector.Fix(sample.latitude, sample.longitude, sample.accuracy, sample.recordedAt);
         var update = JourneyDetector.accept(state, fix);
@@ -662,7 +662,7 @@ class SharingService {
         String suffix = arrived ? "" : durationAtStop(state);
         // Only use the sender's own saved names when they opted in. Never expose
         // the other person's private list of places to the sender.
-        String known = namePlaces ? places.nearby(self.pairId, self.id, anchor) : "";
+        String known = useSavedNames ? places.nearby(self.pairId, self.id, anchor) : "";
         String label = known.isEmpty() ? (arrived ? "已到达新的停留区域" : "已离开上一停留区域")
                 : (arrived ? "已到达" : "已离开") + known + "附近";
         addEvent(self, kind, label + suffix, sample.recordedAt);

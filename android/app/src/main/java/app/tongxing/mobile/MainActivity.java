@@ -42,12 +42,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class MainActivity extends ComponentActivity {
-    private static final int BACKGROUND = 0xfff5f8f4;
-    private static final int INK = 0xff172e26;
-    private static final int MUTED = 0xff50695f;
-    private static final int ACCENT = 0xff17634b;
-    private static final int SOFT = 0xffe0efe7;
-    private static final int LINEN = 0xfff9f5ee;
+    private static final int BACKGROUND = 0xfff6f6fc;
+    private static final int INK = 0xff24233d;
+    private static final int MUTED = 0xff63627b;
+    private static final int ACCENT = 0xff5942ce;
+    private static final int SOFT = 0xffefedff;
+    private static final int LINEN = 0xfffff3eb;
     private static final int AMBER = 0xff79512c;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -83,6 +83,15 @@ public final class MainActivity extends ComponentActivity {
     private boolean partnerRoute = true;
     private boolean collapsed = true;
     private boolean partnerFocus;
+    private boolean myFocus;
+    private boolean amapFailed;
+    private android.widget.ProgressBar mapProgress;
+    private final Runnable mapTimeout = () -> {
+        if (nativeMap == null || nativeMap.loaded() || !this.resumed || isFinishing()) return;
+        amapFailed = true;
+        replaceMap();
+        android.widget.Toast.makeText(this, "高德加载超时，已切换至备用底图。可点「图层」重试。", android.widget.Toast.LENGTH_LONG).show();
+    };
     private JSONObject routeHighlight;
     private JSONObject sosPoint;
     private String sosPair;
@@ -174,7 +183,10 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (nativeMap != null) nativeMap.resume();
+        if (nativeMap != null) {
+            nativeMap.resume();
+            watchMap();
+        }
         updatePermissionChip();
         if (authenticated) {
             maybeResumeSharing();
@@ -183,6 +195,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     @Override protected void onPause() {
+        main.removeCallbacks(mapTimeout);
         if (nativeMap != null) nativeMap.pause();
         resumed = false;
         super.onPause();
@@ -233,6 +246,7 @@ public final class MainActivity extends ComponentActivity {
         });
 
         mapFrame = null;
+        mapProgress = null;
         mapStatus = null;
         mapDock = null;
         permissionsChip = null;
@@ -240,6 +254,12 @@ public final class MainActivity extends ComponentActivity {
             mapFrame = new FrameLayout(this);
             root.addView(mapFrame, new LinearLayout.LayoutParams(-1, 0, 1));
             makeMap();
+            mapProgress = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            mapProgress.setIndeterminate(true);
+            mapProgress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+            mapProgress.setContentDescription(tab == 0 ? "同步位置中" : "加载足迹中");
+            mapProgress.setVisibility(overview == null || tab == 1 ? View.VISIBLE : View.GONE);
+            mapFrame.addView(mapProgress, new FrameLayout.LayoutParams(-1, dp(4), Gravity.TOP));
             content = new LinearLayout(this);
             content.setOrientation(LinearLayout.VERTICAL);
             content.setPadding(dp(12), dp(4), dp(12), 0);
@@ -254,6 +274,22 @@ public final class MainActivity extends ComponentActivity {
             content.setOrientation(LinearLayout.VERTICAL);
             content.setPadding(dp(18), dp(24), dp(18), dp(20));
             scroll.addView(content);
+            if (!authenticated) {
+                var brand = new android.widget.ImageView(this);
+                brand.setImageResource(R.drawable.brand_path);
+                brand.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xff927bff, ACCENT}));
+                ((GradientDrawable) brand.getBackground()).setCornerRadius(dp(24));
+                brand.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                content.addView(brand, new LinearLayout.LayoutParams(dp(76), dp(76)));
+                if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    brand.setScaleX(.78f);
+                    brand.setScaleY(.78f);
+                    brand.setRotation(-8f);
+                    brand.animate().rotation(0).scaleX(1).scaleY(1).setDuration(430)
+                            .setInterpolator(new android.view.animation.OvershootInterpolator(1.3f)).start();
+                }
+                gap(content, 14);
+            }
             headline = label(content, authenticated ? (tab == 2 ? "设置" : "动态") : "同行", 33, INK);
             headline.setTypeface(null, Typeface.BOLD);
             if (!authenticated) {
@@ -264,7 +300,7 @@ public final class MainActivity extends ComponentActivity {
             else feedScreen();
         }
         LinearLayout nav = row(root);
-        nav.setBackgroundColor(0xfffffdf9);
+        nav.setBackgroundColor(0xffffffff);
         nav.setElevation(dp(4));
         nav.setPadding(dp(14), dp(6), dp(14), dp(6));
         String[] names = {"地图", "足迹", "动态", "设置"};
@@ -273,7 +309,15 @@ public final class MainActivity extends ComponentActivity {
             int page = pages[index];
             boolean active = page == tab;
             Button item = button(nav, names[index], false, () -> {
-                if ((busy && page != 2) || page == tab) return;
+                if (busy && page != 2) return;
+                if (page == tab) {
+                    if (page == 0 && sosPoint == null) {
+                        partnerFocus = myFocus = false;
+                        updateOverview(true);
+                    } else if (page == 1 && daysBack > 0) changeRoute(partnerRoute, 0);
+                    else refresh(true);
+                    return;
+                }
                 routeHighlight = null;
                 sosPoint = null;
                 tab = page;
@@ -299,6 +343,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void authScreen() {
         boolean hosted = Api.fixedServer();
+        label(content, "和在意的人，分享一路上的日常", 17, INK);
         label(content, hosted ? "连接 tongxing.byterecall.xyz"
                 : registering ? "创建自托管账号" : "登录到自己的服务器", 16, MUTED);
         gap(content, 18);
@@ -317,18 +362,34 @@ public final class MainActivity extends ComponentActivity {
         EditText username = field(form, "用户名", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         username.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
         if (register) label(form, "3–32 位，可用英文字母、数字和下划线，字母会转为小写。", 13, MUTED);
-        label(form, "密码", 14, INK);
+        LinearLayout passwordHeader = row(form);
+        label(passwordHeader, "密码", 14, INK).setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        TextView reveal = label(passwordHeader, "显示密码", 13, ACCENT);
+        reveal.setLayoutParams(new LinearLayout.LayoutParams(-2,dp(42)));
+        reveal.setGravity(Gravity.CENTER);
         EditText password = field(form, "密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setAutofillHints(register ? "newPassword" : View.AUTOFILL_HINT_PASSWORD);
         if (register) label(form, "10–64 个字符。使用中文或表情时，总长度最多为 72 字节。", 13, MUTED);
-        CheckBox reveal = new CheckBox(this);
-        reveal.setText("显示密码");
-        reveal.setOnCheckedChangeListener((view, checked) -> {
-            password.setTransformationMethod(checked ? HideReturnsTransformationMethod.getInstance()
+        reveal.setOnClickListener(view -> {
+            boolean show = password.getTransformationMethod() instanceof PasswordTransformationMethod;
+            password.setTransformationMethod(show ? HideReturnsTransformationMethod.getInstance()
                     : PasswordTransformationMethod.getInstance());
+            reveal.setText(show ? "隐藏密码" : "显示密码");
             password.setSelection(password.length());
         });
-        form.addView(reveal);
+        label(form, "绑定后按系统权限共享实时位置、轨迹、到离地名、Wi-Fi 名称和手机状态。高德用于地图和停留地解析。", 13, MUTED);
+        LinearLayout agreement = row(form);
+        CheckBox consent = new CheckBox(this);
+        consent.setText("我已阅读并同意");
+        consent.setTextSize(13);
+        consent.setTextColor(INK);
+        consent.setContentDescription("我已阅读并同意同行服务条款与隐私说明（含高德）");
+        agreement.addView(consent, new LinearLayout.LayoutParams(-2,dp(46)));
+        TextView terms = label(agreement, "《服务条款与隐私说明》", 13, ACCENT);
+        terms.setGravity(Gravity.CENTER_VERTICAL);
+        terms.setMinHeight(dp(46));
+        terms.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        terms.setOnClickListener(v -> showTerms());
         hint = label(form, "", 14, MUTED);
         hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         button(form, register ? "注册并登录" : "登录", true, () -> {
@@ -362,8 +423,14 @@ public final class MainActivity extends ComponentActivity {
                 (addressError != null ? address : userError != null ? username : password).requestFocus();
                 return;
             }
+            if (!consent.isChecked()) {
+                hint.setText("请先阅读并勾选服务条款与隐私说明");
+                consent.requestFocus();
+                return;
+            }
             run(() -> {
                 api.authenticate(host, user, pass, register);
+                api.acceptTerms();
                 return null;
             }, ignored -> {
                 authenticated = true;
@@ -406,6 +473,28 @@ public final class MainActivity extends ComponentActivity {
         changeRoute(true, 0);
     }
 
+    private String previousExit() {
+        if (Build.VERSION.SDK_INT < 30) return "";
+        try {
+            var exits = getSystemService(android.app.ActivityManager.class)
+                    .getHistoricalProcessExitReasons(getPackageName(), 0, 8);
+            for (var exit : exits) {
+                if (!getPackageName().equals(exit.getProcessName())) continue;
+                String reason = switch (exit.getReason()) {
+                    case android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "系统内存不足";
+                    case android.app.ApplicationExitInfo.REASON_CRASH, android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "应用异常";
+                    case android.app.ApplicationExitInfo.REASON_ANR -> "应用无响应";
+                    case android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "用户或系统清理任务";
+                    case android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "权限变更";
+                    default -> "系统未提供明确原因";
+                };
+                return "上一次进程退出 · " + new SimpleDateFormat("MM月dd日 HH:mm", Locale.CHINA)
+                        .format(new java.util.Date(exit.getTimestamp())) + "\n" + reason + "，可与足迹缺口对照。";
+            }
+        } catch (RuntimeException ignored) { }
+        return "";
+    }
+
     private void showDiagnostics() {
         var box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -419,7 +508,9 @@ public final class MainActivity extends ComponentActivity {
         TextView report = label(health, "", 15, INK);
         report.setLineSpacing(dp(4), 1);
         TextView advice = label(box, "", 14, MUTED);
-        label(box, "仅显示本机当前服务的统计，不含坐标。请求间隔与实际收到定位的间隔可能不同。", 13, MUTED);
+        String exit = previousExit();
+        if (!exit.isEmpty()) label(box, exit, 14, INK);
+        label(box, "只显示本机状态，不含坐标。实际收到的定位可能慢于请求间隔。", 13, MUTED);
         var dialog = new AlertDialog.Builder(this).setTitle("定位诊断").setView(scroll)
                 .setPositiveButton("关闭", null).create();
         diagnosticsDialog = dialog;
@@ -430,7 +521,8 @@ public final class MainActivity extends ComponentActivity {
                     String state = api.sharingNeedsReview() || api.pausePending() ? "已暂停共享"
                             : !hasLocationPermission() || !systemLocationEnabled() ? "系统定位不可用"
                             : overview != null && currentPair().isEmpty() ? "尚未绑定"
-                            : !LocationSharing.running() ? "定位服务未启动"
+                            : !LocationSharing.active() ? "定位服务未启动"
+                            : !LocationSharing.running() ? "正在连接共享服务"
                             : LocationSharing.uploadDelayed() ? "上传重试中"
                             : LocationSharing.waitingForSignal() ? "暂未收到有效定位"
                             : LocationSharing.lastUploadAt() == 0 ? "等待首次上传" : "正在自动共享";
@@ -458,13 +550,15 @@ public final class MainActivity extends ComponentActivity {
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         permissionsChip = button(toolbar, "我的共享", false, this::showPermissions);
         permissionsChip.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(46)));
-        permissionsChip.setBackground(ripple(0xfffcfefa, 22));
+        permissionsChip.setBackground(ripple(0xffffffff, 22));
         permissionsChip.setElevation(dp(3));
         fitButton(permissionsChip, 13);
         permissionsChip.setPadding(dp(14), 0, dp(14), 0);
         toolbar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        floatingButton(toolbar, "刷新", 7, () -> {
+        floatingButton(toolbar, "图层", 11, this::mapOptions);
+        floatingButton(toolbar, "刷新", 12, () -> {
             if (refreshing) return;
+            if (mapProgress != null && !busy) mapProgress.setVisibility(View.VISIBLE);
             hint.setText("正在同步双方状态…");
             refresh(true);
         });
@@ -489,22 +583,46 @@ public final class MainActivity extends ComponentActivity {
         if (sosPoint != null) mapDock.setVisibility(View.GONE);
         LinearLayout tools = row(mapDock);
         tools.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        floatingButton(tools, "看双方", 5, () -> {
+        floatingButton(tools, "看我", 5, () -> {
+            JSONObject me = overview == null ? null : overview.optJSONObject("self");
+            if (me == null || me.optJSONObject("lastLocation") == null) {
+                if (!hasLocationPermission() || !systemLocationEnabled() || api.sharingNeedsReview()) showPermissions();
+                else {
+                    android.widget.Toast.makeText(this, "还没有可用位置，正在刷新", android.widget.Toast.LENGTH_SHORT).show();
+                    refresh(true);
+                }
+                return;
+            }
+            myFocus = true;
             partnerFocus = false;
+            updateOverview(true);
+        });
+        floatingButton(tools, "看双方", 4, () -> {
+            myFocus = partnerFocus = false;
             if (overview != null) updateOverview(true);
             refresh(false);
         });
 
         LinearLayout sheet = card(mapDock);
         sheet.setElevation(dp(5));
-        sheet.setBackground(round(0xfffffdf9, 25));
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            sheet.setTranslationY(dp(15));
+            sheet.animate().translationY(0).setDuration(260).start();
+        }
+        View handle = new View(this);
+        handle.setBackground(round(0xffdeddef, 3));
+        var handleSize = new LinearLayout.LayoutParams(dp(36), dp(4));
+        handleSize.gravity = Gravity.CENTER_HORIZONTAL;
+        handleSize.bottomMargin = dp(9);
+        sheet.addView(handle, handleSize);
+        sheet.setBackground(round(0xffffffff, 25));
         LinearLayout overviewRow = row(sheet);
         overviewRow.setGravity(Gravity.CENTER_VERTICAL);
-        partnerAvatar = label(overviewRow, "伴", 19, ACCENT);
+        partnerAvatar = label(overviewRow, "伴", 19, 0xffa82352);
         partnerAvatar.setGravity(Gravity.CENTER);
         partnerAvatar.setTypeface(null, Typeface.BOLD);
         var avatarBackground = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xffe9f6ea, 0xffc5e3d7});
+                new int[]{0xffffedf4, 0xffffd0e0});
         avatarBackground.setCornerRadius(dp(18));
         partnerAvatar.setBackground(avatarBackground);
         boolean narrow = getResources().getConfiguration().screenWidthDp < 390;
@@ -537,7 +655,7 @@ public final class MainActivity extends ComponentActivity {
         expand.setBackground(ripple(LINEN, 15));
         expand.setTextColor(MUTED);
         LinearLayout summary = row(sheet);
-        summary.setBackground(round(0xfff0f6f1, 14));
+        summary.setBackground(round(0xfff2f1fc, 14));
         summary.setPadding(dp(10), 0, dp(5), 0);
         ((LinearLayout.LayoutParams) summary.getLayoutParams()).topMargin = dp(9);
         hint = label(summary, "正在同步双方状态…", 13, INK);
@@ -553,7 +671,13 @@ public final class MainActivity extends ComponentActivity {
         mapStatus.setOrientation(LinearLayout.VERTICAL);
         sheet.addView(mapStatus);
         mapStatus.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+        handle.setOnClickListener(v -> expand.performClick());
+        handle.setContentDescription("展开或收起伴侣详情");
+        identity.setOnClickListener(v -> focusPartner());
+        partnerScreenLine.setOnClickListener(v -> expand.performClick());
         expand.setOnClickListener(view -> {
+            if (android.animation.ValueAnimator.areAnimatorsEnabled())
+                android.transition.TransitionManager.beginDelayedTransition(sheet, new android.transition.AutoTransition().setDuration(145));
             collapsed = !collapsed;
             mapStatus.setVisibility(collapsed ? View.GONE : View.VISIBLE);
             expand.setText(collapsed ? "展开" : "收起");
@@ -571,7 +695,7 @@ public final class MainActivity extends ComponentActivity {
         detailScroll.addView(details);
         partnerDeviceLine = label(details, "", 13, MUTED);
         partnerDeviceLine.setVisibility(View.GONE);
-        partnerDeviceLine.setBackground(round(0xfff0f6f1, 14));
+        partnerDeviceLine.setBackground(round(0xfff2f1fc, 14));
         partnerDeviceLine.setPadding(dp(10), dp(7), dp(10), dp(7));
         var detailSize = (LinearLayout.LayoutParams) partnerDeviceLine.getLayoutParams();
         detailSize.topMargin = dp(8);
@@ -618,7 +742,7 @@ public final class MainActivity extends ComponentActivity {
     private void routeScreen() {
         LinearLayout panel = card(content);
         panel.setElevation(dp(3));
-        panel.setBackground(round(0xfffffdf9, 22));
+        panel.setBackground(round(0xffffffff, 22));
         LinearLayout controls = row(panel);
         button(controls, "我的", !partnerRoute, () -> {
             if (!busy && partnerRoute) changeRoute(false, daysBack);
@@ -642,7 +766,7 @@ public final class MainActivity extends ComponentActivity {
         later.setEnabled(daysBack > 0);
         for (Button day : new Button[]{earlier, dateButton, later}) {
             fitButton(day, 14);
-            day.setBackground(ripple(day == dateButton ? LINEN : 0xfff4f6f3, 13));
+            day.setBackground(ripple(day == dateButton ? LINEN : 0xfff3f4fa, 13));
             day.setTextColor(day.isEnabled() ? INK : 0xff68776f);
         }
         mapDock = new LinearLayout(this);
@@ -661,6 +785,8 @@ public final class MainActivity extends ComponentActivity {
         timelineButton.setCompoundDrawablePadding(dp(7));
         fitButton(timelineButton, 14);
         fitButton(refreshRoute, 14);
+        refreshRoute.setCompoundDrawables(icon(12, ACCENT), null, null, null);
+        refreshRoute.setCompoundDrawablePadding(dp(5));
         timelineButton.setEnabled(false);
     }
 
@@ -732,16 +858,16 @@ public final class MainActivity extends ComponentActivity {
             boolean amap = api.amapMapAllowed();
             settingsAction(privacy, amap ? "停用高德地图" : "启用高德地图", false, () -> {
                 if (amap) setAmapAllowed(false);
-                else showAmapConsent();
+                else enableAmap();
             });
         }
-        settingsAction(privacy, "动态里的地名与 Wi-Fi", false, this::eventOptions);
         settingsAction(privacy, "紧急联系人", false, this::editEmergencyContact);
         settingsAction(privacy, "常去地点与到达提醒", false, this::showSavedPlaces);
         LinearLayout support = card(content);
         label(support, "帮助与诊断", 18, INK).setTypeface(null, Typeface.BOLD);
         settingsAction(support, "定位诊断", false, this::showDiagnostics);
         label(support, "定位中断或更新慢时，查看本机信号与上传情况。", 13, MUTED);
+        settingsAction(support, "服务条款与隐私说明", false, this::showTerms);
         LinearLayout account = card(content);
         label(account, "账号与数据", 18, INK).setTypeface(null, Typeface.BOLD);
         settingsAction(account, "修改密码", false, this::changePassword);
@@ -752,35 +878,14 @@ public final class MainActivity extends ComponentActivity {
         hint = label(content, "", 14, MUTED);
     }
 
-    private void eventOptions() {
-        var config = overview == null ? null : overview.optJSONObject("mapConfig");
-        boolean geocoder = config != null && config.optBoolean("placeNamesAvailable");
-        boolean supportsWifi = config != null && config.optBoolean("wifiNamesAvailable");
-        boolean[] values = {api.placeLabels(), api.shareWifi()};
-        String details = "开启后，仅在共享期间向伴侣显示。动态会保存在所用服务器，关闭后不再发送新名称。"
-                + (geocoder ? "\n到离地点可将停留坐标交给高德解析为附近小区或公园。"
-                        : "\n服务器未提供高德地名解析。新版服务端也可匹配自己的常去地点。")
-                + (supportsWifi ? "\nWi-Fi 名称需要系统允许读取，读不到时仅显示网络类型。"
-                        : "\n当前服务器暂不支持 Wi-Fi 名称，升级后生效。");
-        var body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(22), dp(12), dp(22), dp(10));
-        label(body, details, 14, MUTED);
-        var places = new android.widget.CheckBox(this);
-        places.setText("报备停留地名 · 含高德解析");
-        places.setChecked(values[0]);
-        body.addView(places);
-        var wifi = new android.widget.CheckBox(this);
-        wifi.setText("分享已连接的 Wi-Fi 名称");
-        wifi.setChecked(values[1]);
-        body.addView(wifi);
-        var dialog = new AlertDialog.Builder(this).setTitle("动态详情").setView(body)
-                .setNeutralButton("高德隐私政策", null)
-                .setPositiveButton("保存", (d, w) -> {
-                    api.placeLabels(places.isChecked());
-                    api.shareWifi(wifi.isChecked());
-                }).setNegativeButton("取消", null).show();
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> showAmapPrivacy());
+    private void showTerms() {
+        new AlertDialog.Builder(this).setTitle("同行服务条款与隐私说明")
+                .setMessage("请仅与知情同意的伴侣绑定。登录或注册会把账号信息发送到所选服务器。"
+                        + "\n\n绑定后，双方根据系统授权共享实时位置、历史足迹、停留地名、已连接的 Wi-Fi 名称、设备、电量、屏幕与移动状态。锁屏后仍会通过前台服务持续定位。开放使用情况访问后还会分享应用使用时长与最近解锁时间。"
+                        + "\n\n高德地图 SDK 会处理设备、网络和位置信息。服务器可将停留点坐标发给高德解析地名，并使用你保存的地点名称报备。停用高德后停止新的高德查询，备用底图 OpenStreetMap 会收到浏览区域的瓦片请求。"
+                        + "\n\n服务器保存轨迹和互动动态约 30 天，管理员可查看保留的数据和消息。你可在地图左上角暂停共享、在设置中停用高德或解绑、注销，也可在系统中撤销权限。请勿用于未经同意的跟踪。")
+                .setNeutralButton("高德隐私政策", (d, w) -> showAmapPrivacy())
+                .setPositiveButton("返回", null).show();
     }
 
     private void logout() {
@@ -820,13 +925,18 @@ public final class MainActivity extends ComponentActivity {
         return AmapMap.available() && !amapAndroidKey().isEmpty();
     }
 
-    private void showAmapConsent() {
+    private void enableAmap() {
+        if (api.termsAccepted()) {
+            setAmapAllowed(true);
+            return;
+        }
+        // Sessions made before unified terms only reach this path on a manual request.
         if (mapPrivacyDialog != null || !amapConfigured()) return;
         mapPrivacyDialog = new AlertDialog.Builder(this).setTitle("高德地图隐私确认")
                 .setMessage("高德 SDK 用于显示地图，会按其隐私政策处理设备、网络和位置相关信息。"
                         + "同意后自动使用高德底图，可在设置中随时停用。此选择与向伴侣共享位置独立。")
                 .setNeutralButton("高德隐私政策", null)
-                .setPositiveButton("同意并使用高德", (dialog, which) -> setAmapAllowed(true))
+                .setPositiveButton("重新登录", (dialog, which) -> logout())
                 .setNegativeButton("使用默认地图", (dialog, which) -> setAmapAllowed(false))
                 .create();
         mapPrivacyDialog.setOnCancelListener(dialog -> api.allowAmapMap(false));
@@ -839,7 +949,27 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void setAmapAllowed(boolean allowed) {
+        amapFailed = false;
         api.allowAmapMap(allowed);
+        replaceMap();
+    }
+
+    private void mapOptions() {
+        boolean enabled = api.amapMapAllowed() && amapConfigured() && !amapFailed;
+        String message = !amapConfigured() ? "当前服务未提供高德地图配置。街道加载失败时仍能查看位置和足迹。"
+                : enabled ? "当前使用高德地图。切换底图不会暂停共享。" : "当前使用 OpenStreetMap。街道加载失败时仍能查看位置和足迹。";
+        var builder = new AlertDialog.Builder(this).setTitle("地图图层").setMessage(message)
+                .setNegativeButton("关闭", null)
+                .setNeutralButton("重新加载", (d, w) -> replaceMap());
+        if (amapConfigured()) builder.setPositiveButton(enabled ? "切换默认地图" : "使用高德地图", (d, w) -> {
+            if (enabled) setAmapAllowed(false);
+            else if (api.amapMapAllowed()) setAmapAllowed(true);
+            else enableAmap();
+        });
+        builder.show();
+    }
+
+    private void replaceMap() {
         if (mapFrame == null) {
             render();
             return;
@@ -1070,6 +1200,16 @@ public final class MainActivity extends ComponentActivity {
     private Button settingsAction(LinearLayout card, String name, boolean destructive, Runnable action) {
         Button button = button(card, name, false, action);
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        int symbol = switch (name) {
+            case "定位诊断" -> 13;
+            case "常去地点与到达提醒" -> 0;
+            case "紧急联系人" -> 6;
+            case "启用高德地图", "停用高德地图" -> 11;
+            case "退出登录", "注销账号" -> 16;
+            default -> 15;
+        };
+        button.setCompoundDrawables(icon(symbol, destructive ? 0xff962e48 : ACCENT), null, icon(17, MUTED), null);
+        button.setCompoundDrawablePadding(dp(10));
         button.setTextColor(destructive ? 0xff962e48 : INK);
         button.setPadding(dp(10), 0, dp(10), 0);
         button.setBackground(ripple(Color.WHITE, 12));
@@ -1137,6 +1277,9 @@ public final class MainActivity extends ComponentActivity {
                 case "MESSAGE" -> 3;
                 case "ARRIVE", "LEAVE", "AUTO_ARRIVE", "AUTO_LEAVE", "PLACE_ARRIVAL" -> 0;
                 case "SOS" -> 5;
+                case "NETWORK", "WIFI_CONNECTED" -> 14;
+                case "MOTION" -> 1;
+                case "CHECK_IN" -> 4;
                 default -> 7;
             };
             name.setCompoundDrawables(icon(symbol, urgent ? 0xffa12636 : ACCENT), null, null, null);
@@ -1778,7 +1921,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void checkSetup() {
-        if (!resumed || isFinishing() || !authenticated || overview == null) return;
+        if (!resumed || isFinishing() || !authenticated || overview == null || mapPrivacyDialog != null) return;
         if (permissionPromptShown || currentPair().isEmpty() || api.sharingNeedsReview()) return;
         if (!hasLocationPermission() || !systemLocationEnabled()) showPermissions();
     }
@@ -1886,6 +2029,7 @@ public final class MainActivity extends ComponentActivity {
             return new Snapshot(state, route, feed, places, receivedAt);
         }, state -> {
             refreshing = false;
+            if (mapProgress != null && generation == screen) mapProgress.setVisibility(View.GONE);
             if (!authenticated) return;
             if (screen != generation || busy) {
                 refresh(false);
@@ -1894,15 +2038,15 @@ public final class MainActivity extends ComponentActivity {
             String previousMapKey = amapAndroidKey();
             String previousPair = currentPair();
             overview = state.overview;
+            JSONObject capabilities = overview.optJSONObject("mapConfig");
+            api.cacheWifiSupport(capabilities != null && capabilities.optBoolean("wifiNamesAvailable"));
             overviewAt = state.receivedAt;
             offline = false;
             if (!previousPair.equals(currentPair())) {
                 if (!previousPair.isEmpty()) {
-                    api.shareWifi(false);
-                    api.placeLabels(false);
                     stopPositionCollection();
                 }
-                partnerFocus = false;
+                myFocus = partnerFocus = false;
                 routeHighlight = null;
                 displayedRoute = null;
             }
@@ -1922,8 +2066,6 @@ public final class MainActivity extends ComponentActivity {
             LiveWidget.update(this, overview);
             updateOverview(recenter);
             maybeResumeSharing();
-            if (resumed && page == 0 && !api.mapChosen() && amapConfigured() && permissionDialog == null
-                    && !isFinishing() && !isDestroyed()) showAmapConsent();
             if (mapPrivacyDialog == null) checkSetup();
             updatePermissionChip();
             if (page == 1) {
@@ -1949,6 +2091,7 @@ public final class MainActivity extends ComponentActivity {
             }
         }, error -> {
             refreshing = false;
+            if (mapProgress != null && generation == screen) mapProgress.setVisibility(View.GONE);
             if (!authenticated || screen != generation || busy) {
                 refresh(false);
                 return;
@@ -2068,7 +2211,7 @@ public final class MainActivity extends ComponentActivity {
         JSONArray points = new JSONArray();
         if (first != null) points.put(drawPoint(first, "我", false, offline || !DeviceStatus.fresh(first, now)));
         if (second != null) points.put(drawPoint(second, placeName(second, partner.optString("displayName")), true, offline || !DeviceStatus.fresh(second, now)));
-        updateMap(points, false, partnerFocus && second != null ? "partner" : "live", recenter);
+        updateMap(points, false, partnerFocus && second != null ? "partner" : myFocus && first != null ? "mine" : "live", recenter);
     }
 
     private void focusPartner() {
@@ -2079,6 +2222,7 @@ public final class MainActivity extends ComponentActivity {
                     android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
+        myFocus = false;
         partnerFocus = true;
         updateOverview(true);
     }
@@ -2090,7 +2234,7 @@ public final class MainActivity extends ComponentActivity {
         var layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(dp(16), dp(12), dp(16), dp(16));
-        layout.setBackgroundColor(0xfffffdf9);
+        layout.setBackgroundColor(0xffffffff);
         var scroll = new ScrollView(this);
         scroll.addView(layout);
         var dialog = new AlertDialog.Builder(this).setTitle("足迹时间轴").setView(scroll)
@@ -2326,16 +2470,25 @@ public final class MainActivity extends ComponentActivity {
         String key = amapAndroidKey();
         // The server chooses the available provider at runtime. A missing Key or declined
         // SDK consent leaves the OpenStreetMap renderer active without another build.
-        if (AmapMap.available() && api.amapMapAllowed() && !key.isEmpty()) {
+        if (!amapFailed && AmapMap.available() && api.amapMapAllowed() && !key.isEmpty()) {
             try {
                 nativeMap = AmapMap.create(this, key);
             } catch (RuntimeException | LinkageError unavailable) {
+                amapFailed = true;
                 disposeMap();
             }
         }
         if (nativeMap == null) nativeMap = new LeafletMap(this, SOFT);
         mapFrame.addView(nativeMap.view(), 0, new FrameLayout.LayoutParams(-1, -1));
-        if (resumed) nativeMap.resume();
+        if (resumed) {
+            nativeMap.resume();
+            watchMap();
+        }
+    }
+
+    private void watchMap() {
+        main.removeCallbacks(mapTimeout);
+        if (!nativeMap.loaded()) main.postDelayed(mapTimeout, 12_000);
     }
 
     private void updateMap(JSONArray points, boolean route, String mode, boolean recenter) {
@@ -2365,6 +2518,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void disposeMap() {
+        main.removeCallbacks(mapTimeout);
         stopScreenPulse();
         if (nativeMap == null) return;
         View view = nativeMap.view();
@@ -2400,7 +2554,7 @@ public final class MainActivity extends ComponentActivity {
         feedCache = null;
         knownPlaces = new JSONArray();
         knownPlacesPair = "";
-        partnerFocus = false;
+        myFocus = partnerFocus = false;
         registering = false;
         overview = null;
         sosPoint = null;
@@ -2466,7 +2620,7 @@ public final class MainActivity extends ComponentActivity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(dp(15), dp(12), dp(15), dp(12));
         GradientDrawable background = round(Color.WHITE, 20);
-        background.setStroke(dp(1), 0xffe3eae4);
+        background.setStroke(dp(1), 0xffeae9f5);
         layout.setBackground(background);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(10);
@@ -2526,7 +2680,7 @@ public final class MainActivity extends ComponentActivity {
 
     private android.graphics.drawable.Drawable ripple(int color, int radius) {
         return new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x2217634b), round(color, radius), null);
+                android.content.res.ColorStateList.valueOf(0x225942ce), round(color, radius), null);
     }
 
     private android.graphics.drawable.Drawable icon(int page, int color) {
@@ -2578,6 +2732,44 @@ public final class MainActivity extends ComponentActivity {
                         canvas.drawPath(path, paint);
                         canvas.drawLine(8, 9, 16, 9, paint);
                         canvas.drawLine(8, 13, 13, 13, paint);
+                    }
+                    case 11 -> {
+                        path.moveTo(2,8); path.lineTo(12,3); path.lineTo(22,8);
+                        path.lineTo(12,13); path.close();
+                        for (int y : new int[]{12,16}) {
+                            path.moveTo(2,y); path.lineTo(12,y+5); path.lineTo(22,y);
+                        }
+                        canvas.drawPath(path, paint);
+                    }
+                    case 12 -> {
+                        canvas.drawArc(4,4,20,20,-40,300,false,paint);
+                        path.moveTo(19,3); path.lineTo(19,8); path.lineTo(14,8);
+                        canvas.drawPath(path,paint);
+                    }
+                    case 13 -> {
+                        path.moveTo(2,12); path.lineTo(7,12); path.lineTo(10,4);
+                        path.lineTo(14,20); path.lineTo(17,12); path.lineTo(22,12);
+                        canvas.drawPath(path, paint);
+                    }
+                    case 14 -> {
+                        for (int radius : new int[]{6,10,14})
+                            canvas.drawArc(12-radius,20-radius,12+radius,20+radius,225,90,false,paint);
+                        canvas.drawCircle(12,19,1,paint);
+                    }
+                    case 15 -> {
+                        canvas.drawRoundRect(5,10,19,21,3,3,paint);
+                        canvas.drawArc(8,3,16,14,170,200,false,paint);
+                        canvas.drawLine(12,14,12,17,paint);
+                    }
+                    case 16 -> {
+                        path.moveTo(10,4); path.lineTo(4,4); path.lineTo(4,20); path.lineTo(10,20);
+                        path.moveTo(10,12); path.lineTo(21,12); path.moveTo(17,8);
+                        path.lineTo(21,12); path.lineTo(17,16);
+                        canvas.drawPath(path,paint);
+                    }
+                    case 17 -> {
+                        path.moveTo(10,7); path.lineTo(15,12); path.lineTo(10,17);
+                        canvas.drawPath(path,paint);
                     }
                     case 10 -> {
                         path.moveTo(3, 9); path.lineTo(3, 3); path.lineTo(9, 3);

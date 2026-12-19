@@ -24,7 +24,7 @@
 
     <application android:label="${appLabel}" android:allowBackup="false" android:dataExtractionRules="@xml/no_backup"
         android:fullBackupContent="@xml/no_backup_legacy" android:theme="@style/AppTheme"
-        android:icon="@drawable/ic_position" android:usesCleartextTraffic="false">
+        android:icon="@mipmap/ic_tongxing" android:roundIcon="@mipmap/ic_tongxing" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

@@ -36,14 +36,19 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, application = Application.class)
 public class MainActivityTest {
-    @Test public void namesAndMapConsentAreSeparateAndOptional() {
+    @Test public void unifiedConsentRespectsManualMapChoice() {
         Api api = Api.get(RuntimeEnvironment.getApplication());
-        assertFalse(api.mapChosen());
-        api.allowAmapMap(false);
-        assertTrue(api.mapChosen());
+        assertFalse(api.termsAccepted());
         assertFalse(api.amapMapAllowed());
-        assertFalse(api.placeLabels());
         assertFalse(api.shareWifi());
+        api.acceptTerms();
+        assertTrue(api.amapMapAllowed());
+        assertFalse(api.shareWifi());
+        api.cacheWifiSupport(true);
+        assertTrue(api.shareWifi());
+        api.allowAmapMap(false);
+        api.acceptTerms();
+        assertFalse(api.amapMapAllowed());
         assertNull(DeviceStatus.cleanName("<unknown ssid>"));
         assertNull(DeviceStatus.cleanName("ab:cd:ef:12:34:56"));
         assertEquals("客厅", DeviceStatus.cleanName("\"客厅\""));
@@ -275,6 +280,11 @@ public class MainActivityTest {
                 fields.get(0).setText("http://127.0.0.1:" + server.getPort());
                 fields.get(1).setText("Alice");
                 fields.get(2).setText("TestPassword123");
+                var choices = views(root, android.widget.CheckBox.class);
+                assertEquals(1, choices.size());
+                text(root, "登录").performClick();
+                assertNotNull(text(root, "请先阅读并勾选服务条款与隐私说明"));
+                choices.get(0).performClick();
                 text(root, "登录").performClick();
                 await(() -> views(root, TextView.class).stream()
                         .anyMatch(view -> view.getText().toString().contains("位置 刚刚更新 · 电量 81%")));
@@ -289,6 +299,8 @@ public class MainActivityTest {
                 assertNull(text(root, "定位检查"));
                 assertNull(text(root, "定位诊断"));
                 assertTrue(text(root, "今日足迹").isShown());
+                text(root, "看我").performClick();
+                assertEquals("mine", org.robolectric.util.ReflectionHelpers.<JSONObject>getField(activity, "mapData").optString("mode"));
                 text(root, "Bob").performClick();
                 var focused = org.robolectric.util.ReflectionHelpers.<JSONObject>getField(activity, "mapData");
                 assertEquals("partner", focused.optString("mode"));

@@ -660,7 +660,8 @@ public final class LocationSharing extends Service implements LocationListener {
         sample.remove("shareWifiName");
         sample.remove("wifiName");
         sample.remove("amapPlaceNames");
-        if (api.placeLabels()) sample.put("amapPlaceNames", true);
+        if (api.amapMapAllowed()) sample.put("amapPlaceNames", true);
+        if (api.termsAccepted()) sample.put("useSavedNames", true);
         sample.remove("unlockedAt");
         sample.remove("deviceModel");
         sample.remove("networkType");

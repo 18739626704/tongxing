@@ -78,14 +78,15 @@ final class Api {
         }
     }
 
-    boolean mapChosen() { return preferences.contains("amap-map-allowed"); }
-    boolean placeLabels() { return accountPreference("place-labels:"); }
-    void placeLabels(boolean enabled) { setAccountPreference("place-labels:", enabled); }
-    boolean shareWifi() { return accountPreference("wifi-name:"); }
-    void shareWifi(boolean enabled) { setAccountPreference("wifi-name:", enabled); }
+    void acceptTerms() { setAccountPreference("terms-v2:", true); }
+    boolean termsAccepted() { return accountPreference("terms-v2:"); }
+    boolean shareWifi() { return termsAccepted() && accountPreference("wifi-supported:"); }
+    void cacheWifiSupport(boolean allowed) { setAccountPreference("wifi-supported:", allowed); }
     void forgetRunning() { setAccountPreference("restore-location:", false); }
 
-    boolean amapMapAllowed() { return preferences.getBoolean("amap-map-allowed", false); }
+    boolean amapMapAllowed() {
+        return termsAccepted() && preferences.getBoolean("amap-map-allowed", true);
+    }
 
     void allowAmapMap(boolean allowed) {
         preferences.edit().putBoolean("amap-map-allowed", allowed).apply();
