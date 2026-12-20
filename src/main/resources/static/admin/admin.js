@@ -27,6 +27,8 @@ let detailTab = 'overview';
 let recordsLoaded = false;
 let auditVersion = 0;
 let search = '';
+let filter = 'ALL';
+let summaryVersion = 0;
 let cursors = [''];
 let nextCursor;
 let requestVersion = 0;
@@ -74,12 +76,16 @@ function showSignIn(message = '') {
     byId('admin-menu').open = false;
     byId('workspace').classList.remove('account-open');
     auditVersion++;
+    summaryVersion++;
     loginPanel.hidden = false;
     selected = null;
     selectedDetail = null;
     requestVersion++;
     listVersion++;
     byId('accounts').replaceChildren();
+    byId('hours').replaceChildren();
+    byId('metrics').replaceChildren();
+    byId('updated').textContent = '';
     byId('audit').replaceChildren();
     clearLocation();
     notice(message);
@@ -155,14 +161,19 @@ async function openConsole(session) {
     search = '';
     cursors = [''];
     byId('query').value = '';
-    await loadAccounts();
+    filter = 'ALL';
+    byId('metrics').replaceChildren();
+    byId('insight').hidden = true;
+    await Promise.all([loadAccounts(),loadSummary()]);
 }
 
 async function loadAccounts() {
     const version = ++listVersion;
     byId('list-status').textContent = '正在读取…';
+    byId('accounts').replaceChildren();
+    byId('account-pagination').hidden = true;
     try {
-        const query = new URLSearchParams({search, after: cursors[cursors.length - 1]});
+        const query = new URLSearchParams({filter, search, after: cursors[cursors.length - 1]});
         const page = await request('/api/accounts?' + query);
         if (panel.hidden || version !== listVersion) return;
         const list = byId('accounts');
@@ -184,7 +195,7 @@ async function loadAccounts() {
             name.append(title);
             if (title.textContent !== username.textContent) name.append(username);
             state.className = account.disabled ? 'chip disabled' : 'chip';
-            state.textContent = account.disabled ? '已禁用' : '正常';
+            state.textContent = account.disabled ? '已禁用' : account.sharing ? '共享中' : account.paired ? '已绑定' : '未绑定';
             button.type = 'button';
             button.dataset.account = account.id;
             button.setAttribute('aria-pressed', String(account.id === selected));
@@ -224,6 +235,8 @@ function clearRoute(message = '') {
     points = [];
     processed = {fixes: [], parts: []};
     byId('timeline').hidden = true;
+    byId('gaps').setAttribute('aria-pressed','false');
+    byId('quality-report').hidden = true;
     byId('timeline-items').replaceChildren();
     pointPage = 0;
     byId('route-status').textContent = message;
@@ -269,6 +282,7 @@ function selectAccount(id) {
     for (const button of byId('accounts').querySelectorAll('button')) {
         button.setAttribute('aria-pressed', String(button.dataset.account === id));
     }
+    byId('insight').hidden = true;
     byId('selection-status').textContent = '正在读取账号…';
     byId('details').hidden = true;
     clearLocation();
@@ -312,11 +326,20 @@ function renderDetail(detail) {
         ['伴侣绑定', partner ? accountLabel(partner) : '未绑定'],
         ['位置共享', !account.paired ? '未绑定' : account.sharing ? '共享中' : '已暂停']
     ]);
+    byId('jump-partner').hidden = !partner;
     const accountAction = byId('set-account-state');
     accountAction.textContent = account.disabled ? '恢复账号' : '禁用账号';
     accountAction.classList.toggle('danger', !account.disabled);
     const position = status.lastLocation;
     const age = position ? Math.max(0, Math.round((detail.serverTime - position.recordedAt) / 1000)) : null;
+    const stateTitle = account.disabled ? '账号已禁用' : !account.paired ? '未绑定' :
+        !account.sharing ? (status.locationUnavailable ? '定位不可用' : '共享已暂停') :
+        !position ? '等待首次上报' : age >= 900 ? '最近 15 分钟无新点' :
+        position.accuracy > 100 ? '定位精度不足' : '近期有位置记录';
+    byId('health-title').textContent = stateTitle;
+    byId('health-hint').textContent = !account.sharing ? '保留的记录仅代表历史状态。' :
+        !position || age >= 900 ? '检查网页是否在前台，或核对安卓系统的定位权限、电池限制和网络。' :
+        '采集于 '+displayTime(position.recordedAt)+' · 误差约 '+Math.round(position.accuracy)+' 米';
     byId('location-status').textContent = position
         ? (age <= 120 ? '最近上报 · ' + age + ' 秒前' : '上次上报 · ' + displayTime(position.recordedAt))
         : '暂无位置上报。';
@@ -324,7 +347,7 @@ function renderDetail(detail) {
     facts(byId('location'), position ? [
         ['采集时间', displayTime(position.recordedAt)], ['定位精度', position.accuracy.toFixed(1) + ' 米'],
         ['电量', position.battery < 0 ? null : position.battery + '%'],
-        ['充电', position.charging ? '充电中' : '未充电']
+        ['充电', position.battery < 0 ? null : position.charging ? '充电中' : '未充电']
     ] : []);
     const device = status.device;
     facts(byId('device'), [
@@ -580,6 +603,7 @@ byId('logout').addEventListener('click', async () => {
 });
 byId('search').addEventListener('submit', event => {
     event.preventDefault();
+    showSummary();
     search = byId('query').value.trim();
     cursors = [''];
     loadAccounts();
@@ -605,7 +629,7 @@ byId('set-account-state').addEventListener('click', async () => {
     try {
         await request('/api/accounts/' + account.id, {method: 'PUT', body: JSON.stringify({disabled})});
         if (selected === account.id) await loadDetail();
-        await loadAccounts();
+        await Promise.all([loadAccounts(),loadSummary()]);
     } catch (error) { handle(error); }
     finally { button.disabled = false; }
 });
@@ -627,6 +651,7 @@ function renderRouteTimeline() {
         const elapsed = part.to - part.from;
         totals[part.kind] += elapsed;
         const row = document.createElement('li');
+        row.dataset.kind = part.kind;
         const active = part.kind === 'moving' || part.kind === 'stopped';
         const element = document.createElement(active ? 'button' : 'div');
         element.className = 'timeline-row ' + part.kind;
@@ -670,17 +695,24 @@ async function loadRoute() {
     try {
         const route = [];
         const account = selected;
-        for (let start = from; start < to; start += 3 * 3_600_000) {
-            const range = new URLSearchParams({from: start, to: Math.min(start + 3 * 3_600_000, to)});
-            const batch = await request('/api/accounts/' + account + '/positions?' + range);
+        async function collect(from, to) {
             if (version !== routeVersion || account !== selected) return;
-            route.push(...batch);
+            const range = new URLSearchParams({from, to});
+            const batch = await request('/api/accounts/' + account + '/positions?' + range);
+            if (batch.length === 7500 && to-from>1000) {
+                const half = Math.floor((from+to)/2);
+                await collect(from, half);
+                await collect(half, to);
+            } else route.push(...batch);
         }
+        await collect(from, to);
+        if (version !== routeVersion || account !== selected) return;
         points = route;
         loadedRouteDate = value;
         byId('route-status').textContent = points.length ? '' : '该日期暂无足迹。';
         if (points.length) {
             processed = adminRouteTimeline.process(points);
+            renderQuality();
             renderRouteTimeline();
             showPoints();
             if (processed.fixes.length && detailTab === 'route' && section === 'users') showRouteMap();
@@ -741,10 +773,6 @@ byId('route-date').max = today;
 byId('route-date').min = dayFormatter.format(Date.now() - 30 * dayMillis);
 byId('route-date').value = today;
 byId('audit-date').max = today;
-window.setInterval(() => {
-    if (selected && section === 'users' && detailTab === 'overview' && !panel.hidden && !document.hidden
-        && (!matchMedia('(max-width: 720px)').matches || byId('workspace').classList.contains('account-open'))) loadDetail();
-}, 15000);
 (async () => {
     try {
         const settings = await request('/csrf');
@@ -758,3 +786,113 @@ window.setInterval(() => {
         else notice(error.message || '无法连接服务器。');
     }
 })();
+
+function showSummary() {
+    requestVersion++;
+    selected = selectedDetail = null;
+    clearLocation();
+    byId('details').hidden = true;
+    byId('workspace').classList.remove('account-open');
+    byId('insight').hidden = !byId('hours').childElementCount;
+    byId('selection-status').textContent = '选择账号查看详情';
+    for (const el of byId('accounts').querySelectorAll('button')) el.setAttribute('aria-pressed','false');
+}
+function applyFilter(value) {
+    filter = value;
+    search = byId('query').value = '';
+    cursors = [''];
+    for (const button of byId('metrics').children) button.setAttribute('aria-pressed',button.dataset.filter===value);
+    showSummary();
+    loadAccounts();
+}
+async function loadSummary() {
+    const version = ++summaryVersion;
+    try {
+        const data = await request('/api/summary');
+        if (panel.hidden || version!==summaryVersion) return;
+        byId('route-date').max = byId('audit-date').max = dayFormatter.format(data.serverTime);
+        byId('route-date').min = dayFormatter.format(data.serverTime - 30*dayMillis);
+        byId('updated').textContent = '更新于 '+displayTime(data.serverTime)+' · 北京时间';
+        const metrics = byId('metrics');
+        metrics.replaceChildren();
+        for (const [key,label] of [['ALL','全部账号'],['PAIRED','已绑定'],['UNPAIRED','未绑定'],
+            ['SHARING','共享中'],['DELAYED','待排查'],['DISABLED','已禁用']]) {
+            const button = document.createElement('button');
+            button.dataset.filter = key;
+            button.setAttribute('aria-pressed',key===filter);
+            button.textContent = label;
+            const value = document.createElement('strong');
+            value.textContent = data[key==='ALL'?'total':key.toLowerCase()].toLocaleString();
+            button.append(value);
+            button.onclick=()=>applyFilter(key);
+            metrics.append(button);
+        }
+        const chart = byId('hours');
+        chart.replaceChildren();
+        const counts = data.hourly;
+        const max = Math.max(1,...counts);
+        byId('samples').textContent = counts.reduce((a,b)=>a+b,0).toLocaleString()+' 个点';
+        byId('from-hour').textContent = routeTime.format((Math.floor(data.serverTime/3600000)-23)*3600000);
+        byId('bar-hint').textContent = '点击柱形查看时段';
+        counts.forEach((count,i)=>{
+            const bar=document.createElement('button');
+            const at=(Math.floor(data.serverTime/3600000)-23+i)*3600000;
+            const label = routeTime.format(at)+' 起 · '+count.toLocaleString()+' 个点';
+            bar.title=label;
+            bar.setAttribute('aria-label',label);
+            bar.onclick=bar.onfocus=bar.onmouseenter=()=>byId('bar-hint').textContent=label;
+            const fill=document.createElement('span');
+            fill.style.height=(count/max*100)+'%';
+            if (!count) fill.className='zero';
+            bar.append(fill);
+            chart.append(bar);
+        });
+        byId('insight').hidden=!!selected;
+    } catch(error) {
+        if (version===summaryVersion) handle(error);
+    }
+}
+function renderQuality() {
+    const gaps=processed.parts.filter(p=>p.kind==='gap');
+    const low=points.filter(p=>p.accuracy>100).length;
+    let largest=0, index=0;
+    for (let i=1;i<points.length;i++) {
+        const interval=points[i].recordedAt-points[i-1].recordedAt;
+        if (interval>largest) { largest=interval; index=i; }
+    }
+    byId('quality-report').hidden=false;
+    byId('sample-stats').textContent='原始 '+points.length+' 点 · 有效 '+processed.fixes.length+' 点 · 误差超过 100 米 '+low+' 点';
+    byId('sample-gaps').textContent=largest ?
+        '最长采样间隔 '+duration(largest)+'（'+routeTime.format(points[index-1].recordedAt)+'–'+routeTime.format(points[index].recordedAt)+'） · 分段中断 '+gaps.length+' 处' :
+        '不同采集时刻不足，无法判断连续性。';
+    byId('gaps').hidden=!gaps.length;
+}
+byId('gaps').onclick=()=>{
+    const gaps=byId('gaps').getAttribute('aria-pressed')!=='true';
+    byId('gaps').setAttribute('aria-pressed',gaps);
+    for (const row of byId('timeline-items').children) row.hidden=gaps && row.dataset.kind!=='gap';
+};
+byId('reset-filter').onclick=()=>applyFilter('ALL');
+byId('return-summary').onclick=showSummary;
+byId('jump-partner').onclick=()=>{if(selectedDetail?.partner) selectAccount(selectedDetail.partner.id);};
+byId('jump-audit').onclick=()=>{
+    if (!selectedDetail) return;
+    byId('audit-date').value='';
+    byId('audit-username').value=selectedDetail.account.username;
+    showSection('audit');
+};
+byId('route-today').onclick=()=>{byId('route-date').value=byId('route-date').max;loadRoute();};
+byId('reload').onclick=async()=>{
+    notice('');
+    byId('reload').disabled=true;
+    try {
+        const tasks=[loadSummary(),loadAccounts()];
+        if (selected) {
+            if (detailTab==='route') tasks.push(loadRoute());
+            else if (detailTab==='records') tasks.push(loadRecords(false));
+            else if (detailTab==='conversation') tasks.push(loadConversation(false));
+            else tasks.push(loadDetail());
+        }
+        await Promise.all(tasks);
+    } finally { byId('reload').disabled=false; }
+};

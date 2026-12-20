@@ -68,8 +68,11 @@ class Security {
             throws Exception {
         http.authenticationManager(new ProviderManager(memberAuthentication))
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/", "/app", "/app/**").permitAll()
                         .requestMatchers("/api/csrf", "/api/health", "/api/register", "/api/login", "/error").permitAll()
                         .anyRequest().hasRole("MEMBER"))
+                .headers(headers -> headers.contentSecurityPolicy(policy -> policy.policyDirectives(
+                        "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")))
                 .addFilterBefore(new MemberSessionCheck(members), LogoutFilter.class);
         return sessionEndpoints(http, "/api").build();
     }

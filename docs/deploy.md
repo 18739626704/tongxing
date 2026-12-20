@@ -1,5 +1,7 @@
 # 部署服务端
 
+服务端 0.11.0 自带[手机网页版与新版管理台](web.md)，不需要额外部署前端。HTTPS 反向代理需同时转发 `/`、`/app/`、`/admin/` 和 `/api/`，包括管理目录下的公共 Leaflet 文件和足迹算法脚本。禁止代理缓存 API 响应。
+
 ## Docker Compose
 
 准备一台安装 Docker Engine 和 Compose v2 的服务器，一个指向该服务器的域名，以及可从公网访问的 TCP 80 和 443 端口。数据库由同一套 Compose 启动并存储在本机命名卷中。
@@ -47,11 +49,11 @@ curl -fsS https://share.example.com/api/health
 | `REGISTRATION_ENABLED` | 可选，默认允许注册 |
 | 地图、推送与管理员 | 参照上表的可选变量 |
 
-已有 MySQL 和 HTTPS 反向代理时，也可用 JDK 21 执行 `mvn verify`，设置同一组环境变量后用 `java -jar target/tongxing-server-0.10.0.jar` 启动，再由反向代理把 HTTPS 转发到 8080。正式部署保持 `SECURE_COOKIE=true`。
+已有 MySQL 和 HTTPS 反向代理时，也可用 JDK 21 执行 `mvn verify`，设置同一组环境变量后用 `java -jar target/tongxing-server-0.11.0.jar` 启动，再由反向代理把 HTTPS 转发到 8080。正式部署保持 `SECURE_COOKIE=true`。
 
-### 使用 0.10.0 发布包更新已有服务
+### 使用 0.11.0 发布包更新已有服务
 
-在[发布页](https://github.com/18739626704/tongxing/releases/tag/v0.10.0-preview)下载服务端 JAR 与 SHA256SUMS。在下载目录执行 `sha256sum -c --ignore-missing SHA256SUMS`，确认 JAR 校验成功。保留原有环境变量与数据库，备份后使用 JDK 21 运行 `java -jar tongxing-server-0.10.0.jar`。Docker 部署可继续按上面的方式更新镜像。检查健康接口和现有账号后再恢复访问。0.10.0 首次启动时 Flyway V10 在 member 表添加可空字段 wifi_name。请先备份 MySQL 并保留旧镜像，确认应用有 ALTER 权限。使用 1Panel 时请将编排引用也切换至新版镜像，保留原有端口、网络、环境变量和持久化卷。重启后再次核对镜像和健康接口。若需回退，先停止新版，使用升级前的数据库副本和原镜像恢复，不要手动删除 Flyway 历史。
+在[发布页](https://github.com/18739626704/tongxing/releases/tag/v0.11.0-preview)下载服务端 JAR 与 SHA256SUMS。在下载目录执行 `sha256sum -c --ignore-missing SHA256SUMS`，确认 JAR 校验成功。保留原有环境变量与数据库，备份后使用 JDK 21 运行 `java -jar tongxing-server-0.11.0.jar`。Docker 部署可继续按上面的方式更新镜像。检查健康接口和现有账号后再恢复访问。从 0.10.0 升级无新迁移。从 0.9.0 升级时 Flyway V10 在 member 表添加可空字段 wifi_name。请先备份 MySQL 并保留旧镜像，确认应用有 ALTER 权限。使用 1Panel 时请将编排引用也切换至新版镜像，保留原有端口、网络、环境变量和持久化卷。重启后再次核对镜像和健康接口。若需回退，先停止新版，使用升级前的数据库副本和原镜像恢复，不要手动删除 Flyway 历史。
 
 ## 手机注册
 
@@ -80,7 +82,7 @@ curl -fsS https://share.example.com/api/health
 
 首次初始化可以设置 `ADMIN_INITIAL_PASSWORD`。生成独立随机密码并在部署环境中配置，登录名默认为 `admin`，也可通过 `ADMIN_USERNAME` 自定义。第一次用临时密码登录后会直接进入改密页。修改后的密码哈希保存在数据库，旧密码和旧会话随即失效。原 `ADMIN_PASSWORD_HASH` 配置仍可使用。
 
-管理员可以查询用户账号、禁用或恢复账号，也可以查看服务器保留的位置、足迹、设备状态、应用时长、动态和地点记录。禁用会使账号的已有会话失效并停止共享。控制台每 15 秒刷新当前用户的位置及状态，实际位置更新时间取决于手机上报。审计记录保留 30 天。
+管理员可以查询用户账号、禁用或恢复账号，也可以查看服务器保留的位置、足迹、设备状态、应用时长、动态和地点记录。禁用会使账号的已有会话失效并停止共享。控制台点击「刷新数据」时刷新当前用户的位置及状态，实际位置更新时间取决于手机上报。审计记录保留 30 天。
 
 ### Firebase 系统推送
 

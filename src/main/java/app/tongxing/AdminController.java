@@ -66,11 +66,20 @@ class AdminController {
         if (session != null) session.invalidate();
     }
 
+    enum Filter { ALL, PAIRED, UNPAIRED, SHARING, DELAYED, DISABLED }
+    record Summary(long total, long paired, long unpaired, long sharing, long delayed, long disabled,
+                   long serverTime, long[] hourly) {}
+
+    @GetMapping("/api/summary")
+    @ResponseBody
+    Summary summary() { return sharing.adminSummary(); }
+
     @GetMapping("/api/accounts")
     @ResponseBody
-    Accounts accounts(@RequestParam(defaultValue = "") @Size(max = 32) String search,
+    Accounts accounts(@RequestParam(defaultValue = "ALL") Filter filter,
+                      @RequestParam(defaultValue = "") @Size(max = 32) String search,
                       @RequestParam(defaultValue = "") @Size(max = 32) String after) {
-        List<Account> found = sharing.adminAccounts(search.strip(), after);
+        List<Account> found = sharing.adminAccounts(search.strip(), after, filter);
         return found.size() <= ACCOUNT_PAGE_SIZE ? new Accounts(found, null)
                 : new Accounts(found.subList(0, ACCOUNT_PAGE_SIZE), found.get(ACCOUNT_PAGE_SIZE - 1).username());
     }

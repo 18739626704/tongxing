@@ -222,9 +222,45 @@ class SharingService {
                 new MapConfig(amapAndroidKey, placeNames.configured(), true));
     }
 
-    public List<Account> adminAccounts(String search, String after) {
+    // Use the current pair only. An old fix from a previous relationship cannot make an account fresh.
+    private static final String DELAYED = """
+            sharing = TRUE AND pair_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM position_sample s WHERE s.member_id = member.id
+                AND s.pair_id = member.pair_id AND s.recorded_at >= ?)
+            """;
+    private static final long STALE_AFTER = Duration.ofMinutes(15).toMillis();
+
+    public Summary adminSummary() {
+        long now = System.currentTimeMillis();
+        long hour = 3_600_000L;
+        long start = now - now % hour - 23 * hour;
+        long[] buckets = new long[24];
+        jdbc.query("""
+                SELECT FLOOR((recorded_at - ?) / 3600000.0E0), COUNT(*) FROM position_sample
+                WHERE recorded_at >= ? AND recorded_at <= ? GROUP BY 1
+                """, row -> { buckets[row.getInt(1)] = row.getLong(2); }, start, start, now);
+        String sql = """
+                SELECT COUNT(*), COUNT(pair_id),
+                       COUNT(CASE WHEN sharing = TRUE AND pair_id IS NOT NULL THEN 1 END),
+                       COUNT(CASE WHEN %s THEN 1 END),
+                       COUNT(CASE WHEN disabled = TRUE THEN 1 END) FROM member
+                """.formatted(DELAYED);
+        return jdbc.queryForObject(sql, (r, i) -> new Summary(r.getLong(1), r.getLong(2),
+                r.getLong(1) - r.getLong(2), r.getLong(3), r.getLong(4), r.getLong(5), now, buckets),
+                now - STALE_AFTER);
+    }
+
+    public List<Account> adminAccounts(String search, String after, Filter filter) {
         QueryWrapper<Member> query = new QueryWrapper<Member>()
                 .select("id", "username", "display_name", "pair_id", "disabled", "sharing");
+        switch (filter) {
+            case PAIRED -> query.isNotNull("pair_id");
+            case UNPAIRED -> query.isNull("pair_id");
+            case SHARING -> query.eq("sharing", true).isNotNull("pair_id");
+            case DELAYED -> query.apply(DELAYED.replace("?", "{0}"), System.currentTimeMillis() - STALE_AFTER);
+            case DISABLED -> query.eq("disabled", true);
+            case ALL -> { }
+        }
         if (!search.isBlank()) {
             String literal = search.toLowerCase(Locale.ROOT)
                     .replace("!", "!!").replace("%", "!%").replace("_", "!_");

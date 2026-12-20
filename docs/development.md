@@ -82,3 +82,9 @@ cd android
 - `RouteStabilizer` 与管理端 `route-timeline.js` 对照测试首点异常、终点跳变、转弯和缺口。调整规则时同步运行 Android 与 Node 测试。
 - 标准体验版运行 `./gradlew -PtongxingPreview=true testDebugUnitTest lintDebug assembleRelease`。直连体验版运行 `./gradlew -PtongxingPreview=true -PtongxingHosted=true testDebugUnitTest --tests app.tongxing.mobile.HostedEditionTest assembleRelease`。
 - 实机验收时，两台手机分别使用自己的账号。静止后锁屏出发，覆盖步行、等灯、骑行、断网恢复、关闭再恢复系统定位、暂停共享和跨日查看。对照时间轴、有效点数、最长缺口和电量变化。测试资料请勿包含真实坐标或身份信息。
+
+### 0.11.0 网页回归
+
+执行 `mvn verify`、`node --test src/test/js/*.cjs`。安装 Python Playwright 和对应的 Chromium 后运行 `python3 src/test/browser/web.py`，也可用环境变量 `TEST_CHROMIUM` 指定浏览器路径。脚本使用打包的 JAR、默认 Maven 本地仓库中的 H2、临时端口与独立内存数据库，模拟两个成员和管理员，拦截底图请求以验证降级。仅在隔离的开发环境运行。另需真机验证 Safari 桌面图标、系统权限、街道底图和锁屏后的显示。
+
+本版在通过验证的主分支提交创建 `publish/web-0.11.0` 分支触发 Web preview 工作流，仅发布 JAR 和校验文件。Android 仍使用原有 0.10.0 安装包。
